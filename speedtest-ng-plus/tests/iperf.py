@@ -23,7 +23,7 @@ FAKE = r'''import json, os, socket, sys, time
 args=sys.argv[1:]
 if '--help' in args:
     print('--json-stream');sys.exit(0)
-assert '-P' in args and args[args.index('-P')+1]=='4'
+assert '-P' in args and args[args.index('-P')+1] in ('2','4','6')
 assert '--json-stream' in args and '--get-server-output' in args
 host=args[args.index('-c')+1];port=int(args[args.index('-p')+1])
 assert host=='127.0.0.1', 'test must use the relay'
@@ -59,7 +59,7 @@ class Socks(socketserver.BaseRequestHandler):
             read(n);self.request.sendall(b'\x05\x00')
             version,cmd,_,kind=read(4);assert version==5 and cmd==1 and kind==3
             host=read(read(1)[0]).decode();port=int.from_bytes(read(2),'big')
-            if host=='speedtest.59telecom.ru':
+            if host in ('speedtest.59telecom.ru','speed.cloudflare.com'):
                 with socket.create_connection(('127.0.0.1',self.server.metadata_port)) as peer:
                     self.request.sendall(b'\x05\x00\x00\x01'+b'\x00'*6)
                     import select
@@ -95,7 +95,7 @@ class Meta(http.server.BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     def log_message(self,*args):pass
     def do_GET(self):
-        body=b'{"processedString":"198.51.100.10 - Test"}' if 'getIP' in self.path else b''
+        body=b'ip=198.51.100.10\ncolo=TEST\n' if self.path.startswith('/cdn-cgi/trace') else b'{"processedString":"198.51.100.10 - Test"}' if 'getIP' in self.path else b''
         self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as tmp:
     wrapper=d/'socat'
     wrapper.write_text('#!/bin/sh\n[ "$1" = --experimental ] || exit 98\nexec '+shlex.quote(real_socat)+' "$@"\n');wrapper.chmod(0o755)
     cert=d/'cert.pem';key=d/'key.pem'
-    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=speedtest.59telecom.ru','-addext','subjectAltName=DNS:speedtest.59telecom.ru','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=speedtest.59telecom.ru','-addext','subjectAltName=DNS:speedtest.59telecom.ru,DNS:speed.cloudflare.com','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     meta=http.server.ThreadingHTTPServer(('127.0.0.1',0),Meta);meta.daemon_threads=True
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key);meta.socket=ctx.wrap_socket(meta.socket,server_side=True)
     threading.Thread(target=meta.serve_forever,daemon=True).start()
@@ -145,6 +145,23 @@ with tempfile.TemporaryDirectory() as tmp:
         relay.reject_mts=False;relay.targets.clear()
         assert run(auto)==0,state()
         assert state()['server']==ER and relay.targets==[('st.spb.ertelecom.ru',5203)]*2,state()
+        # VPN iPerf3 must use the VPN proxy rather than the configured DIRECT one.
+        relay.targets.clear();relay.directions.clear()
+        vpncmd=[BIN,'vpn','iperf3','iperf3://iperf.fegis.nu:5201',str(relay.server_address[1]),str(runtime),str(d/'history.json')]
+        saved_direct=env['SPEEDTEST_DIRECT_PORT']
+        with socket.socket() as unavailable:
+            unavailable.bind(('127.0.0.1',0))
+            env['SPEEDTEST_DIRECT_PORT']=str(unavailable.getsockname()[1])
+            assert run(vpncmd)==0,state()
+            env['SPEEDTEST_DIRECT_PORT']=saved_direct
+        assert state()['mode']=='vpn' and state()['route_transport']=='vpn_socks_tcp' and state()['upload_mbit']==100,state()
+        assert relay.directions==['download','upload'],relay.directions
+        assert ('iperf.fegis.nu',5201) in relay.targets,relay.targets
+        env['SPEEDTEST_PROXY_AUTH']='test:secret'
+        relay.targets.clear()
+        assert run(vpncmd)!=0 and 'authenticated SOCKS' in state()['error'],state()
+        assert not relay.targets,relay.targets
+        del env['SPEEDTEST_PROXY_AUTH']
         # Cancellation propagates to the client and temporary relay process group.
         env['FAKE_WAIT']='1'
         proc=subprocess.Popen(cmd,env=env)

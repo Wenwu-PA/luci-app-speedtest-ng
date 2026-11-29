@@ -90,5 +90,7 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  assert.equal(saved.join('|'),'auto|https://speedtest.59telecom.ru/backend|12345||');
  preset.value=String(preset.children.find(c=>c.textContent==='МТС · Санкт-Петербург · DIRECT').attrs.value);preset.change();await btn('Save').attrs.click();
  assert.equal(saved.join('|'),'iperf3|iperf3://spbst.st.mtsws.net:3333|12345||');
+ preset.value=String(preset.children.find(c=>c.textContent==='Швеция · Älvsjö · iPerf3 VPN').attrs.value);preset.change();await btn('Save').attrs.click();
+ assert.equal(saved.join('|'),'iperf3|iperf3://iperf.fegis.nu:5201|12345||');
  console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
 })().catch(e=>{console.error(e);process.exitCode=1;});

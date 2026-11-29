@@ -276,7 +276,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print('PASS: timed VPN download counts actual partial HTTP bytes and proceeds to upload')
     vpn.upload_response_delay=2.7
     assert run('vpn','librespeed')==0,state()
-    tuned=state();assert tuned['upload_initial_chunk_bytes']==4000000 and tuned['upload_chunk_bytes']<4000000,tuned
+    tuned=state();assert tuned['upload_initial_chunk_bytes']==4000000 and 1000000<=tuned['upload_chunk_bytes']<=16000000,tuned
     assert abs(tuned['upload_mbit']-tuned['upload_bytes']*8/tuned['upload_seconds']/1e6)<1e-6,tuned
     assert 0<tuned['upload_bytes']<=tuned['upload_attempted_bytes']<=640000000,tuned
     vpn.upload_response_delay=0
@@ -285,6 +285,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('vpn','librespeed')==0,state()
     recovered=state();assert recovered['upload_stream_errors']>=1 and recovered['upload_mbit']>0,recovered
     assert recovered['upload_bytes']<recovered['upload_attempted_bytes']<=640000000,recovered
+    assert recovered['upload_client_bytes']>=recovered['upload_bytes'] and recovered['upload_unconfirmed_bytes']>0,recovered
+    assert recovered['upload_client_mbit']>=recovered['upload_confirmed_mbit'],recovered
     assert recovered['upload_stream_reductions']>=1,recovered
     assert abs(recovered['upload_mbit']-recovered['upload_bytes']*8/recovered['upload_seconds']/1e6)<1e-6,recovered
     print('PASS: one failed VPN upload stream does not invalidate acknowledged parallel requests')

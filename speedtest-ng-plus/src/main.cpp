@@ -98,7 +98,7 @@ static long long remaining_file(const string &name){
  return until>now?until-now:0;
 }
 static long long cooldown_remaining(){
- return (backend=="auto"||backend=="auto-direct"||backend=="iperf3")?0LL:remaining_file("cooldown-"+cooldown_key(base));
+ return (backend=="auto"||backend=="auto-direct"||backend=="auto-vpn"||backend=="iperf3")?0LL:remaining_file("cooldown-"+cooldown_key(base));
 }
 static void check_cooldown(){
  const auto left=cooldown_remaining();
@@ -218,7 +218,7 @@ static void measure_parallel(const string &url,bool upload){
  const curl_off_t initial_payload=upload&&cooldown_key(base)=="59telecom"?4000000:tune_vpn?4000000:upload_chunk_bytes;
  curl_off_t next_payload=initial_payload, payload_ceiling=upload&&cooldown_key(base)=="59telecom"?4000000:upload_chunk_bytes;
  if(upload)num(state,"upload_initial_chunk_bytes",initial_payload);
- curl_off_t reserved=0;
+ curl_off_t reserved=0,client_sent=0,client_rejected=0;
  auto can_launch=[&](){return upload?reserved+next_payload<=upload_budget&&(!vpn||launched<upload_chunks*2):launched<max_chunks;};
  auto stream_failure=[&](){
   if(!vpn)return;
@@ -274,6 +274,11 @@ static void measure_parallel(const string &url,bool upload){
     curl_easy_getinfo(s.easy,CURLINFO_RESPONSE_CODE,&code);
     check_rate_limit(s.easy,code);
     curl_easy_getinfo(s.easy,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);
+    if(tune_vpn){
+     const auto sent=max(curl_off_t(0),min(bytes,s.payload));
+     client_sent+=sent;
+     if(code>=300)client_rejected+=sent;
+    }
     multi_check(curl_multi_remove_handle(pool.multi,s.easy));s.active=false;--active;
     // Some peers close before libcurl receives the HTTP error. Only an early
     // send/receive failure with no final HTTP response is eligible for a smaller retry.
@@ -326,7 +331,11 @@ static void measure_parallel(const string &url,bool upload){
     // Adapt only from a completed, acknowledged request. Do not infer
     // upload capacity from download or increase past an observed 413 limit.
     if(tune_vpn&&s.payload==next_payload){
-     const double duration=elapsed(s.transfer.start);
+     double duration=elapsed(s.transfer.start);
+#if LIBCURL_VERSION_NUM >= 0x080A00
+     curl_off_t sent_us=0;
+     if(curl_easy_getinfo(s.easy,CURLINFO_POSTTRANSFER_TIME_T,&sent_us)==CURLE_OK&&sent_us>0)duration=double(sent_us)/1e6;
+#endif
      if(duration>2.5)next_payload=max(min_upload_chunk,next_payload/2);
      else if(duration<0.8)next_payload=min(payload_ceiling,next_payload*2);
     }
@@ -367,10 +376,17 @@ static void measure_parallel(const string &url,bool upload){
  num(state,upload?"upload_bytes":"download_bytes",phase_bytes);
  num(state,upload?"upload_seconds":"download_seconds",seconds);
  if(upload){num(state,"upload_chunk_bytes",next_payload);num(state,"upload_attempted_bytes",reserved);}
+ if(tune_vpn){
+  num(state,"upload_client_bytes",client_sent);
+  num(state,"upload_rejected_bytes",client_rejected);
+  num(state,"upload_unconfirmed_bytes",max(curl_off_t(0),client_sent-client_rejected-phase_bytes));
+  num(state,"upload_client_mbit",double(client_sent-client_rejected)*8/max(seconds,0.000001)/1e6);
+  num(state,"upload_confirmed_mbit",rate);
+ }
  num(state,"live_mbit",rate);publish();
 }
 #include "iperf-runner.h"
-static string run(const string &m){if(backend=="iperf3")return run_iperf();download_started=false;mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip=exit_ip();put(state,"exit_ip",ip);publish();
+static string run(const string &m){if(backend=="iperf3")return run_iperf(m);download_started=false;mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip=exit_ip();put(state,"exit_ip",ip);publish();
  string ping=backend=="cloudflare"?base+"/__down?bytes=0":libre_url(mode=="vpn"?"ping":"empty");
  phase("latency");vector<double> p;int failed=0;for(int i=0;i<8;i++){try{p.push_back(request(bust(ping)).ms);}catch(const RateLimited &){throw;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/latency] "<<e.what()<<'\n';++failed;if(failed>=3&&p.empty())throw;}}if(p.size()<3)throw runtime_error("Latency: too few successful HTTPS probes");num(state,"ping_ms",median(p));num(state,"jitter_ms",jitter(p));num(state,"failed_probes",failed);num(state,"probe_count",8);publish();
  string dl=backend=="cloudflare"?base+"/__down?bytes=50000000":libre_url("garbage");
@@ -494,7 +510,7 @@ static bool vpn_good_result(){
 }
 static vector<TestEndpoint> automatic_queue(const string &selected,bool with_iperf){
  vector<TestEndpoint> catalog;
- if(with_iperf)for(const auto &url:iperf_servers)catalog.emplace_back("iperf3",url);
+ if(with_iperf&&(selected!="vpn"||auth.empty()))for(const auto &url:(selected=="vpn"?vpn_iperf_servers:iperf_servers))catalog.emplace_back("iperf3",url);
  const auto &https=selected=="vpn"?vpn_servers:direct_servers;
  if(selected=="vpn"){
   const auto fresh=load_vpn_catalog();
@@ -508,7 +524,7 @@ static vector<TestEndpoint> automatic_queue(const string &selected,bool with_ipe
  if(cached>>when>>eng>>url){
   const auto now=static_cast<long long>(time(nullptr));
   auto it=find(catalog.begin(),catalog.end(),TestEndpoint{eng,url});
-  if(it!=catalog.end()&&when<=now&&now-when<600&&(selected!="vpn"||!vpn_degraded(url)))rotate(catalog.begin(),it,it+1);
+  if(it!=catalog.end()&&when<=now&&now-when<600&&(selected!="vpn"||(!vpn_degraded(url)&&(!with_iperf||!auth.empty()||eng=="iperf3"))))rotate(catalog.begin(),it,it+1);
  }
  if(selected=="vpn")stable_partition(catalog.begin(),catalog.end(),[](const TestEndpoint &v){return !vpn_degraded(v.second);});
  return catalog;
@@ -536,11 +552,11 @@ static int detach_worker(){
  closedir(fds);return 0;
 }
 int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";if(detach){--argc;++argv;}if(argc==2&&string(argv[1])=="--selftest"){if(cooldown_key("https://fra.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://ams.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://speed.cloudflare.com")!="cloudflare"||cooldown_key("https://speedtest.cesnet.cz/backend")!="cesnet"||cooldown_key("https://speedtest.59telecom.ru/backend")!="59telecom"||cooldown_key("https://test.ppcom.ru/backend")!="ppcom"||cooldown_key("https://speedtest.intercon.ru/backend")!="intercon"||cooldown_key("https://st-mc.prits.ru/backend")!="prits"||cooldown_key("https://speedtest.galsnet.ru/backend")!="galsnet"||cooldown_key("https://www.librespeed.fi/backend")!="helsinki"||cooldown_key("https://speed.fs-it.systems/backend")!="fsit"||median({1,5,3,7})!=4||jitter({10,12,16})!=3||value_line("a=1\nip=foo\n","ip=")!="foo")return 1;cout<<"selftest OK\n";return 0;}
- if(argc!=7){cerr<<"usage: speedtest-ng-plus MODE BACKEND HTTPS_BASE PORT RUNTIME HISTORY\n";return 2;}string selected=argv[1];backend=argv[2];base=argv[3];string port=argv[4];dir=argv[5];history=argv[6];if(const char *a=getenv("SPEEDTEST_PROXY_AUTH"))auth=a;while(!base.empty()&&base.back()=='/')base.pop_back();if((selected!="direct"&&selected!="vpn"&&selected!="compare")||(backend!="cloudflare"&&backend!="librespeed"&&backend!="auto"&&backend!="auto-direct"&&backend!="iperf3")||(backend=="iperf3"?(selected!="direct"||!known_iperf(base)):base.rfind("https://",0)!=0)||(backend=="auto-direct"&&selected!="direct")||base.find_first_of("?#@\r\n\t ")!=string::npos||port.empty()||port.find_first_not_of("0123456789")!=string::npos||port.size()>5||stoi(port)<1||stoi(port)>65535)return 2;proxy="socks5h://127.0.0.1:"+port;
+ if(argc!=7){cerr<<"usage: speedtest-ng-plus MODE BACKEND HTTPS_BASE PORT RUNTIME HISTORY\n";return 2;}string selected=argv[1];backend=argv[2];base=argv[3];string port=argv[4];dir=argv[5];history=argv[6];if(const char *a=getenv("SPEEDTEST_PROXY_AUTH"))auth=a;while(!base.empty()&&base.back()=='/')base.pop_back();if((selected!="direct"&&selected!="vpn"&&selected!="compare")||(backend!="cloudflare"&&backend!="librespeed"&&backend!="auto"&&backend!="auto-direct"&&backend!="auto-vpn"&&backend!="iperf3")||(backend=="iperf3"?(selected=="compare"||!known_iperf(base,selected)):base.rfind("https://",0)!=0)||(backend=="auto-direct"&&selected!="direct")||(backend=="auto-vpn"&&selected!="vpn")||base.find_first_of("?#@\r\n\t ")!=string::npos||port.empty()||port.find_first_not_of("0123456789")!=string::npos||port.size()>5||stoi(port)<1||stoi(port)>65535)return 2;proxy="socks5h://127.0.0.1:"+port;
  if(const char *d=getenv("SPEEDTEST_DIRECT_PORT")){string v=d;if(v.empty()||v.size()>5||v.find_first_not_of("0123456789")!=string::npos||stoi(v)<1||stoi(v)>65535)return 2;direct_proxy="socks5h://127.0.0.1:"+v;}
  umask(0077);if(detach){int r=detach_worker();if(r!=0)return r>0?0:2;}curl_global_init(CURL_GLOBAL_DEFAULT);int rc=0;
  try {
-  mode=selected;stage="route";const bool with_iperf=backend=="auto-direct";automatic_selection=backend=="auto"||with_iperf;check_cooldown();
+  mode=selected;stage="route";const bool with_iperf=backend=="auto-direct"||backend=="auto-vpn";automatic_selection=backend=="auto"||with_iperf;check_cooldown();
   const auto catalog=automatic_selection?automatic_queue(selected,with_iperf):vector<TestEndpoint>{};
   size_t next=0;
   if(automatic_selection&&!choose_auto_server(next,catalog))throw runtime_error("All eligible test operators are cooling down. Try again after the indicated pause.");

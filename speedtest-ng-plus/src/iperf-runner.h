@@ -10,8 +10,10 @@
 #include <sstream>
 
 static const vector<string> iperf_servers={"iperf3://spbst.st.mtsws.net:3333","iperf3://st.spb.ertelecom.ru:5203","iperf3://st.spb.ertelecom.ru:5204","iperf3://st.spb.ertelecom.ru:5206","iperf3://st.spb.ertelecom.ru:5209"};
-static bool known_iperf(const string &url){
- return find(iperf_servers.begin(),iperf_servers.end(),url)!=iperf_servers.end();
+static const vector<string> vpn_iperf_servers={"iperf3://iperf.fegis.nu:5201","iperf3://spd-plsrv.hostkey.com:5201","iperf3://fra.speedtest.clouvider.net:5201","iperf3://ams.speedtest.clouvider.net:5201","iperf3://iperf3-vie-at.alwyzon.net:5201"};
+static bool known_iperf(const string &url,const string &route){
+ const auto &list=route=="vpn"?vpn_iperf_servers:iperf_servers;
+ return find(list.begin(),list.end(),url)!=list.end();
 }
 struct IperfError : runtime_error {using runtime_error::runtime_error;};
 class TestProcess {
@@ -133,13 +135,31 @@ static string start_relay_port(TestProcess &relay){
   if(relay.done()||output.size()>65536)break;
   relay.wait_output(50);
  }
- throw IperfError("iPerf3: DIRECT SOCKS TCP relay failed to start: "+output.substr(0,1024));
+ throw IperfError("iPerf3: SOCKS TCP relay failed to start: "+output.substr(0,1024));
+}
+// iPerf3 negotiates -P once per session. Choose a bounded starting
+// concurrency from prior complete results for this endpoint and direction.
+static int iperf_stream_count(bool upload){
+ if(mode!="vpn")return 4;
+ unique_ptr<json_object,decltype(&json_object_put)> records(json_object_from_file(history.c_str()),json_object_put);
+ if(!records||!json_object_is_type(records.get(),json_type_array))return 4;
+ for(size_t i=json_object_array_length(records.get());i>0;--i){
+  auto *row=json_object_array_get_idx(records.get(),i-1);
+  if(json_string(row,"mode")!="vpn"||json_string(row,"backend")!="iperf3"||json_string(row,"server")!=base||json_string(row,"status")!="done")continue;
+  // Do not reuse results of a different exit, or guess an unreported exit.
+  const string current=json_string(state,"exit_ip");
+  if(current.empty()||current!=json_string(row,"exit_ip"))return 4;
+  const double rate=numeric(row,upload?"upload_mbit":"download_mbit");
+  if(rate>0)return rate<25?2:rate>=100?6:4;
+ }
+ return 4;
 }
 static void iperf_phase(const string &host,const string &port,bool upload,bool streaming,TestProcess *relay){
  phase(upload?"upload":"download");
  num(state,"target_seconds",measurement_seconds);
- num(state,upload?"upload_streams":"download_streams",4);
- vector<string> args={"iperf3","-c",host,"-p",port,"-P","4","-t","10","-i","1","--connect-timeout","3000","--forceflush","--get-server-output",streaming?"--json-stream":"-J"};
+ const int streams=iperf_stream_count(upload);
+ num(state,upload?"upload_streams":"download_streams",streams);
+ vector<string> args={"iperf3","-c",host,"-p",port,"-P",to_string(streams),"-t","10","-i","1","--connect-timeout",mode=="vpn"?"8000":"3000","--forceflush","--get-server-output",streaming?"--json-stream":"-J"};
  if(!upload)args.push_back("-R");
  TestProcess proc(args);
  string output,error;double bytes=-1,seconds=-1;const auto started=Clock::now();
@@ -182,9 +202,9 @@ static void iperf_phase(const string &host,const string &port,bool upload,bool s
    const string diagnostic=relay->read_output();
    if(!diagnostic.empty()){
     istringstream lines(diagnostic);string line;
-    while(getline(lines,line))if(line.find(" E ")!=string::npos||line.find(" F ")!=string::npos)cerr<<stamp()<<" [direct/relay] "<<line.substr(0,512)<<'\n';
+    while(getline(lines,line))if(line.find(" E ")!=string::npos||line.find(" F ")!=string::npos)cerr<<stamp()<<" ["<<mode<<"/relay] "<<line.substr(0,512)<<'\n';
    }
-   if(relay->done())throw IperfError("iPerf3: DIRECT relay closed: "+diagnostic.substr(0,512));
+   if(relay->done())throw IperfError("iPerf3: SOCKS relay closed: "+diagnostic.substr(0,512));
   }
  };
  while(!proc.done()){
@@ -273,28 +293,39 @@ static void iperf_metadata(){
  if(attempted){num(state,"failed_probes",failed);num(state,"probe_count",attempted);}
  publish();
 }
-static string run_iperf(){
- download_started=false;mode="direct";
+static string run_iperf(const string &route){
+ download_started=false;mode=route;
  if(state)json_object_put(state);
  state=json_object_new_object();put(state,"mode",mode);put(state,"backend","iperf3");put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");
- put(state,"latency_type","unavailable");put(state,"route_transport",direct_proxy.empty()?"native_tcp":"direct_socks_tcp");phase("route");
- if(!known_iperf(base))throw IperfError("iPerf3: unknown endpoint");
+ put(state,"latency_type","unavailable");put(state,"route_transport",mode=="vpn"?"vpn_socks_tcp":direct_proxy.empty()?"native_tcp":"direct_socks_tcp");phase("route");
+ if(mode=="vpn"&&!auth.empty())throw IperfError("iPerf3: authenticated SOCKS requires HTTPS mode");
+ if(!known_iperf(base,mode))throw IperfError("iPerf3: unknown endpoint");
  const string address=base.substr(9);const auto colon=address.rfind(':');
  string host=address.substr(0,colon),port=address.substr(colon+1);
  const bool streaming=iperf_help().find("--json-stream")!=string::npos;
+ // Only metadata, no bandwidth preflight. Failure does not bypass SOCKS.
+ if(mode=="vpn"){
+  const string saved_base=base;backend="cloudflare";base="https://speed.cloudflare.com";
+  if(connection)curl_easy_cleanup(connection);
+  connection=curl_easy_init();
+  try{if(connection){auto ip=exit_ip();json_object_object_del(state,"location");put(state,"exit_ip",ip);put(state,"exit_ip_source","vpn_https");}}
+  catch(const exception &){if(cancelled()){backend="iperf3";base=saved_base;throw;}}
+  backend="iperf3";base=saved_base;publish();
+ }
  unique_ptr<TestProcess> relay;
- if(!direct_proxy.empty()){
-  // Forkop DIRECT uses an explicitly verified local SOCKS5 inbound. Never
+ const string &route_proxy=mode=="vpn"?proxy:direct_proxy;
+ if(!route_proxy.empty()){
+  // Use the selected local SOCKS5 inbound. Never
   // fall back to an unproxied TCP connection when this route is configured.
-  const string proxy_port=direct_proxy.substr(direct_proxy.rfind(':')+1);
-  relay=make_unique<TestProcess>(vector<string>{"socat","--experimental","-d","-d","-b","65536","-T","20","TCP4-LISTEN:0,bind=127.0.0.1,fork,max-children=8,nodelay","SOCKS5-CONNECT:127.0.0.1:"+proxy_port+":"+host+":"+port+",connect-timeout=3,nodelay"});
+  const string proxy_port=route_proxy.substr(route_proxy.rfind(':')+1);
+  relay=make_unique<TestProcess>(vector<string>{"socat","--experimental","-d","-d","-b","65536","-T","20","TCP4-LISTEN:0,bind=127.0.0.1,fork,max-children=8,nodelay","SOCKS5-CONNECT:127.0.0.1:"+proxy_port+":"+host+":"+port+(mode=="vpn"?",connect-timeout=8,nodelay":",connect-timeout=3,nodelay")});
   port=start_relay_port(*relay);host="127.0.0.1";
  }
  iperf_phase(host,port,false,streaming,relay.get());
  iperf_phase(host,port,true,streaming,relay.get());
  relay.reset();
  iperf_connect_latency(address);
- iperf_metadata();
+ if(mode=="direct")iperf_metadata();
  put(state,"stage","done");put(state,"status","done");publish();
  return json_string(state,"exit_ip");
 }
