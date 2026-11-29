@@ -48,6 +48,12 @@ static string cooldown_key(const string &url){
  if(host=="speedtest.galsnet.ru")return "galsnet";
  if(host=="www.librespeed.fi")return "helsinki";
  if(host=="speed.fs-it.systems")return "fsit";
+ if(host=="st-be-rm2.infra.garr.it")return "garr";
+ if(host=="speedtest1.sox.rs")return "sox";
+ if(host=="speed1.e-caps.net")return "ecaps";
+ if(host=="argalasti.skoultsos.eu")return "cosmote";
+ if(host=="librespeed-dtw.rackgenius.com")return "rackgenius";
+ if(host=="mispeed.rackgenius.com")return "rackgenius";
  if(host=="speed.cloudflare.com")return "cloudflare";
  if(host=="fast.kabi.tk")return "kabi";
  if(host=="finew.openspeed.org")return "dhig";
@@ -274,7 +280,7 @@ static string run(const string &m){if(backend=="iperf3")return run_iperf();downl
 // Fixed queues; no ranking or selection requests.
 using TestEndpoint=pair<string,string>;
 static const vector<TestEndpoint> direct_servers={{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
-static const vector<TestEndpoint> vpn_servers={{"librespeed","https://www.librespeed.fi/backend"},{"librespeed","https://speed.fs-it.systems/backend"},{"librespeed","https://ams.speedtest.clouvider.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
+static const vector<TestEndpoint> vpn_servers={{"librespeed","https://www.librespeed.fi/backend"},{"librespeed","https://speed.fs-it.systems/backend"},{"librespeed","https://ams.speedtest.clouvider.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://lon.speedtest.clouvider.net/backend"},{"librespeed","https://st-be-rm2.infra.garr.it"},{"librespeed","https://speedtest1.sox.rs/librespeed/backend"},{"librespeed","https://speed1.e-caps.net/backend"},{"librespeed","https://argalasti.skoultsos.eu/backend"},{"librespeed","https://nyc.speedtest.clouvider.net/backend"},{"librespeed","https://librespeed-dtw.rackgenius.com/backend"},{"librespeed","https://mispeed.rackgenius.com/backend"},{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
 static bool retryable_endpoint_failure(const exception &e){
  if(cancelled())return false;
  if(dynamic_cast<const IperfError*>(&e))return true;

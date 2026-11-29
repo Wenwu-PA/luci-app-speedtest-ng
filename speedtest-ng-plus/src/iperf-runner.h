@@ -75,6 +75,37 @@ static double numeric(json_object *o,const char *k){
 static string json_string(json_object *o,const char *k){
  auto *v=member(o,k);return v&&json_object_is_type(v,json_type_string)?json_object_get_string(v):"";
 }
+// Server-side metadata is optional. Never substitute the loopback relay IP.
+static void iperf_remote_ip(json_object *o){
+ auto *connected=member(member(o,"start"),"connected");
+ if(!connected||!json_object_is_type(connected,json_type_array))return;
+ string observed;
+ for(size_t i=0;i<json_object_array_length(connected);++i){
+  auto ip=json_string(json_object_array_get_idx(connected,i),"remote_host");
+  unsigned char addr[16];char normalized[INET6_ADDRSTRLEN];
+  int family=inet_pton(AF_INET,ip.c_str(),addr)==1?AF_INET:inet_pton(AF_INET6,ip.c_str(),addr)==1?AF_INET6:0;
+  if(!family||!inet_ntop(family,addr,normalized,sizeof normalized))return;
+  if((family==AF_INET&&(addr[0]==127||addr[0]==0))||(family==AF_INET6&&(ip=="::1"||ip=="::")))return;
+  if(!observed.empty()&&observed!=normalized)return;
+  observed=normalized;
+ }
+ if(!observed.empty()){put(state,"exit_ip",observed);put(state,"exit_ip_source","iperf_server");}
+}
+static void iperf_tcp_stats(json_object *end){
+ // Reverse-mode sender is the remote server; its RTT is to the DIRECT
+ // outbound socket, unlike client-side TCP_INFO on the loopback relay.
+ auto *streams=member(end,"streams");
+ vector<double> rtts;
+ if(streams&&json_object_is_type(streams,json_type_array)){
+  for(size_t i=0;i<json_object_array_length(streams);++i){
+   const double us=numeric(member(json_object_array_get_idx(streams,i),"sender"),"mean_rtt");
+   if(us>0)rtts.push_back(us/1000);
+  }
+ }
+ if(!rtts.empty()){num(state,"ping_ms",median(rtts));put(state,"latency_type","tcp_loaded");}
+ const double retries=numeric(member(end,"sum_sent"),"retransmits");
+ if(retries>=0)num(state,"download_retransmits",retries);
+}
 static string iperf_help(){
  TestProcess proc({"iperf3","--help"});string output;auto start=Clock::now();
  while(!proc.done()){
@@ -108,7 +139,7 @@ static void iperf_phase(const string &host,const string &port,bool upload,bool s
  phase(upload?"upload":"download");
  num(state,"target_seconds",measurement_seconds);
  num(state,upload?"upload_streams":"download_streams",4);
- vector<string> args={"iperf3","-c",host,"-p",port,"-P","4","-t","10","-i","1","--connect-timeout","3000","--forceflush",streaming?"--json-stream":"-J"};
+ vector<string> args={"iperf3","-c",host,"-p",port,"-P","4","-t","10","-i","1","--connect-timeout","3000","--forceflush","--get-server-output",streaming?"--json-stream":"-J"};
  if(!upload)args.push_back("-R");
  TestProcess proc(args);
  string output,error;double bytes=-1,seconds=-1;const auto started=Clock::now();
@@ -128,9 +159,12 @@ static void iperf_phase(const string &host,const string &port,bool upload,bool s
    if(rate>=0){num(state,"live_mbit",rate/1e6);publish();}
    return;
   }
+  if(event=="server_output_json"){iperf_remote_ip(data);publish();return;}
   if(event=="error"){error=json_string(data,"error");if(error.empty())error="remote test error";return;}
   if(event=="end"||!streaming){
    auto *end=streaming?data:member(o,"end");
+   if(!streaming)iperf_remote_ip(member(o,"server_output_json"));
+   if(!upload)iperf_tcp_stats(end);
    auto *sum=member(end,"sum_received");
    const double n=numeric(sum,"bytes"),t=numeric(sum,"seconds");
    if(n>0&&t>0){bytes=n;seconds=t;}
@@ -188,6 +222,6 @@ static string run_iperf(){
  iperf_phase(host,port,false,streaming,relay.get());
  iperf_phase(host,port,true,streaming,relay.get());
  put(state,"stage","done");put(state,"status","done");publish();
- // iPerf3 does not provide the observed public client IP or end-to-end HTTP RTT.
+ // The remote server may optionally report the observed client IP. No HTTP RTT is fabricated.
  return "";
 }

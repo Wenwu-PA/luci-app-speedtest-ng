@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 include $(TOPDIR)/rules.mk
 PKG_NAME:=luci-app-speedtest-ng-plus
-PKG_VERSION:=0.1.23
-PKG_RELEASE:=2
+PKG_VERSION:=0.1.24
+PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-only
 include $(INCLUDE_DIR)/package.mk
 

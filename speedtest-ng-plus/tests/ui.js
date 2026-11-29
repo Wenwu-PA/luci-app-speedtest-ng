@@ -42,6 +42,7 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  assert.ok(nodes.some(n=>n.tag==='div'&&n.textContent==='Server'));
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Helsinki · Hetzner · VPN'));
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Prits · RU'));
+ assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Rome · GARR · VPN'));
  const vector=new Function(source.slice(source.indexOf('function vector'),source.indexOf('return view.extend'))+';return vector;')();
  for(let row=0;row<6;row++)for(let v of [0,1,10,250,499,500,1000]){
   const parts=vector(v,500,row);assert.equal(parts.join('').length,60);
@@ -62,7 +63,9 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  await advance(1700);assert.equal(speed.textContent,'0.00');
  assert.ok(nodes.some(n=>n.tag==='strong'&&n.textContent==='350.00 Mbit/s'));
  await advance(4500);assert.equal(speed.textContent,'0.00');
- await btn('Start').attrs.click();state.live_mbit=210;await advance(700);assert.equal(speed.textContent,'210.00');
+ await btn('Start').attrs.click();state={...state,backend:'iperf3',live_mbit:210};await advance(700);assert.equal(speed.textContent,'210.00');
+ assert.ok(nodes.some(n=>n.tag==='strong'&&n.textContent==='210.00 Mbit/s'));
+ assert.ok(nodes.some(n=>n.textContent==='TCP RTT (under load)'));
  active=false;state={...state,status:'done',stage:'done',upload_mbit:210};await advance(350);
  await btn('Start').attrs.click();state.live_mbit=275;await advance(1600);assert.equal(speed.textContent,'275.00');
  await btn('Stop').attrs.click();await advance(800);assert.equal(speed.textContent,'0.00');

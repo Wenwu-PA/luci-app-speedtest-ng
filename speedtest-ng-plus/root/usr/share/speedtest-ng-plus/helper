@@ -14,7 +14,7 @@ load_endpoint() {
    host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
    if [ "${1:-direct}" = vpn ] && [ "$backend" = iperf3 ]; then backend=auto; fi
    if [ "${1:-direct}" != vpn ]; then
-     case "$host" in www.librespeed.fi|speed.fs-it.systems|ams.speedtest.clouvider.net|speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
+     case "$host" in lon.speedtest.clouvider.net|st-be-rm2.infra.garr.it|speedtest1.sox.rs|speed1.e-caps.net|argalasti.skoultsos.eu|nyc.speedtest.clouvider.net|librespeed-dtw.rackgenius.com|mispeed.rackgenius.com|www.librespeed.fi|speed.fs-it.systems|ams.speedtest.clouvider.net|speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
      [ "$backend" != cloudflare ] || backend=auto
    fi
    if [ "$backend" = auto ]; then
@@ -35,6 +35,12 @@ cooldown() {
      speedtest.galsnet.ru) key=galsnet;;
      www.librespeed.fi) key=helsinki;;
      speed.fs-it.systems) key=fsit;;
+     st-be-rm2.infra.garr.it) key=garr;;
+     speedtest1.sox.rs) key=sox;;
+     speed1.e-caps.net) key=ecaps;;
+     argalasti.skoultsos.eu) key=cosmote;;
+     librespeed-dtw.rackgenius.com) key=rackgenius;;
+     mispeed.rackgenius.com) key=rackgenius;;
      speed.cloudflare.com) key=cloudflare;;
      fast.kabi.tk) key=kabi;;
      finew.openspeed.org) key=dhig;;
@@ -60,7 +66,7 @@ cooldown() {
    if [ "$backend" = auto ]; then
      earliest=
      keys='59telecom prits galsnet ppcom intercon hostkey'
-     [ "${1:-direct}" != vpn ] || keys="$keys helsinki fsit clouvider cesnet sharktech turris cloudflare"
+     [ "${1:-direct}" != vpn ] || keys="$keys helsinki fsit clouvider cesnet sharktech turris cloudflare garr sox ecaps cosmote rackgenius"
      for key in $keys; do
        read_until "$D/cooldown-$key"
        if [ "$until" -le "$now" ]; then earliest=0; break; fi

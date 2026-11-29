@@ -22,7 +22,7 @@ args=sys.argv[1:]
 if '--help' in args:
     print('--json-stream');sys.exit(0)
 assert '-P' in args and args[args.index('-P')+1]=='4'
-assert '--json-stream' in args
+assert '--json-stream' in args and '--get-server-output' in args
 host=args[args.index('-c')+1];port=int(args[args.index('-p')+1])
 assert host=='127.0.0.1', 'test must use the relay'
 direction='download' if '-R' in args else 'upload'
@@ -36,7 +36,10 @@ except OSError as e:
 emit('start',{})
 emit('interval',{'sum':{'bytes':5000000,'bits_per_second':40000000}})
 if os.getenv('FAKE_WAIT')=='1': time.sleep(15)
-emit('end',{'sum_received':{'bytes':50000000 if direction=='download' else 25000000,'seconds':2.0}})
+emit('server_output_json',{'start':{'connected':[{'remote_host':'198.51.100.10'}]}})
+emit('end',{'sum_received':{'bytes':50000000 if direction=='download' else 25000000,'seconds':2.0},
+            'sum_sent':{'retransmits':3},
+            'streams':[{'sender':{'mean_rtt':7000}},{'sender':{'mean_rtt':9000}}]})
 '''
 
 class Socks(socketserver.BaseRequestHandler):
@@ -86,7 +89,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run()==0,state()
         s=state();assert s['backend']=='iperf3' and s['server']==MTS and s['route_transport']=='direct_socks_tcp',s
         assert s['download_mbit']==200 and s['upload_mbit']==100,s
-        assert 'exit_ip' not in s and 'ping_ms' not in s,s
+        assert s['exit_ip']=='198.51.100.10' and s['exit_ip_source']=='iperf_server',s
+        assert s['ping_ms']==8 and s['latency_type']=='tcp_loaded' and s['download_retransmits']==3 and 'jitter_ms' not in s,s
         assert relay.targets==[('spbst.st.mtsws.net',3333)]*2,relay.targets
         assert relay.directions==['download','upload'],relay.directions
         assert json.loads((d/'history.json').read_text())[-1]['server']==MTS
