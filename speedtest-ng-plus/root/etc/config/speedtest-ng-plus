@@ -1,6 +1,6 @@
 config settings 'main'
 	option backend 'auto'
-	option base 'https://spd-rudp.hostkey.ru'
+	option base 'https://speedtest.59telecom.ru/backend'
 	option proxy_port '17890'
 	option proxy_user ''
 	option proxy_password ''

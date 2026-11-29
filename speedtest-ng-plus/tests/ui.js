@@ -38,6 +38,8 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  view.render(await view.load());
  const speed=nodes.find(n=>n.attrs.class==='st-vector-number'),btn=x=>nodes.find(n=>n.tag==='button'&&n.textContent===x);
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='PPCOM'));
+ assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Helsinki · Hetzner · VPN'));
+ assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Prits · RU'));
  const vector=new Function(source.slice(source.indexOf('function vector'),source.indexOf('return view.extend'))+';return vector;')();
  for(let row=0;row<6;row++)for(let v of [0,1,10,250,499,500,1000]){
   const parts=vector(v,500,row);assert.equal(parts.join('').length,60);
@@ -66,7 +68,7 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  retryAfter=0;await advance(2200);assert.ok(!btn('Start').disabled);
  const preset=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='PPCOM'));
  const url=nodes.find(n=>n.attrs.type==='url');
- preset.value='1';preset.change();await btn('Save').attrs.click();
+ preset.value='0';preset.change();await btn('Save').attrs.click();
  assert.equal(saved.join('|'),'librespeed|https://speedtest.59telecom.ru/backend|17890||');
  const engine=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='LibreSpeed'));
  const port=nodes.find(n=>n.attrs.type==='number');
@@ -77,6 +79,6 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  assert.equal(saved[1],'https://speedtest.59telecom.ru/backend');
  preset.value='auto';preset.change();await btn('Save').attrs.click();
  port.value='12345';await btn('Save').attrs.click();
- assert.equal(saved.join('|'),'auto|https://spd-rudp.hostkey.ru|12345||');
+ assert.equal(saved.join('|'),'auto|https://speedtest.59telecom.ru/backend|12345||');
  console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
 })().catch(e=>{console.error(e);process.exitCode=1;});

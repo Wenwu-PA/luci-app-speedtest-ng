@@ -44,6 +44,10 @@ static string cooldown_key(const string &url){
  const auto end=url.find('/',8);
  string host=url.substr(8,end==string::npos?string::npos:end-8);
  transform(host.begin(),host.end(),host.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
+ if(host=="st-mc.prits.ru")return "prits";
+ if(host=="speedtest.galsnet.ru")return "galsnet";
+ if(host=="www.librespeed.fi")return "helsinki";
+ if(host=="speed.fs-it.systems")return "fsit";
  if(host=="speed.cloudflare.com")return "cloudflare";
  if(host=="fast.kabi.tk")return "kabi";
  if(host=="finew.openspeed.org")return "dhig";
@@ -268,8 +272,8 @@ static string run(const string &m){download_started=false;mode=m;if(connection)c
 }
 // Fixed queues; no ranking or selection requests.
 using TestEndpoint=pair<string,string>;
-static const vector<TestEndpoint> direct_servers={{"librespeed","https://spd-rudp.hostkey.ru"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"}};
-static const vector<TestEndpoint> vpn_servers={{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://spd-rudp.hostkey.ru"},{"librespeed","https://fast.kabi.tk"},{"librespeed","https://lt1.backend.librespeed.org"},{"librespeed","https://speedtest.kamilszczepanski.com"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://finew.openspeed.org/backend437"},{"librespeed","https://de4.backend.librespeed.org"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"}};
+static const vector<TestEndpoint> direct_servers={{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
+static const vector<TestEndpoint> vpn_servers={{"librespeed","https://www.librespeed.fi/backend"},{"librespeed","https://speed.fs-it.systems/backend"},{"librespeed","https://ams.speedtest.clouvider.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
 static bool retryable_endpoint_failure(const exception &e){
  if(cancelled())return false;
  if(dynamic_cast<const RateLimited*>(&e))return cooldown_remaining()>0;
@@ -297,7 +301,7 @@ static int detach_worker(){
  while(auto *e=readdir(fds)){char *end=nullptr;long n=strtol(e->d_name,&end,10);if(end&&*end==0&&n>2&&n!=9&&n!=own)close(static_cast<int>(n));}
  closedir(fds);return 0;
 }
-int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";if(detach){--argc;++argv;}if(argc==2&&string(argv[1])=="--selftest"){if(cooldown_key("https://fra.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://ams.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://speed.cloudflare.com")!="cloudflare"||cooldown_key("https://speedtest.cesnet.cz/backend")!="cesnet"||cooldown_key("https://speedtest.59telecom.ru/backend")!="59telecom"||cooldown_key("https://test.ppcom.ru/backend")!="ppcom"||cooldown_key("https://speedtest.intercon.ru/backend")!="intercon"||median({1,5,3,7})!=4||jitter({10,12,16})!=3||value_line("a=1\nip=foo\n","ip=")!="foo")return 1;cout<<"selftest OK\n";return 0;}
+int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";if(detach){--argc;++argv;}if(argc==2&&string(argv[1])=="--selftest"){if(cooldown_key("https://fra.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://ams.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://speed.cloudflare.com")!="cloudflare"||cooldown_key("https://speedtest.cesnet.cz/backend")!="cesnet"||cooldown_key("https://speedtest.59telecom.ru/backend")!="59telecom"||cooldown_key("https://test.ppcom.ru/backend")!="ppcom"||cooldown_key("https://speedtest.intercon.ru/backend")!="intercon"||cooldown_key("https://st-mc.prits.ru/backend")!="prits"||cooldown_key("https://speedtest.galsnet.ru/backend")!="galsnet"||cooldown_key("https://www.librespeed.fi/backend")!="helsinki"||cooldown_key("https://speed.fs-it.systems/backend")!="fsit"||median({1,5,3,7})!=4||jitter({10,12,16})!=3||value_line("a=1\nip=foo\n","ip=")!="foo")return 1;cout<<"selftest OK\n";return 0;}
  if(argc!=7){cerr<<"usage: speedtest-ng-plus MODE BACKEND HTTPS_BASE PORT RUNTIME HISTORY\n";return 2;}string selected=argv[1];backend=argv[2];base=argv[3];string port=argv[4];dir=argv[5];history=argv[6];if(const char *a=getenv("SPEEDTEST_PROXY_AUTH"))auth=a;while(!base.empty()&&base.back()=='/')base.pop_back();if((selected!="direct"&&selected!="vpn"&&selected!="compare")||(backend!="cloudflare"&&backend!="librespeed"&&backend!="auto")||base.rfind("https://",0)!=0||base.find_first_of("?#@\r\n\t ")!=string::npos||port.empty()||port.find_first_not_of("0123456789")!=string::npos||port.size()>5||stoi(port)<1||stoi(port)>65535)return 2;proxy="socks5h://127.0.0.1:"+port;
  if(const char *d=getenv("SPEEDTEST_DIRECT_PORT")){string v=d;if(v.empty()||v.size()>5||v.find_first_not_of("0123456789")!=string::npos||stoi(v)<1||stoi(v)>65535)return 2;direct_proxy="socks5h://127.0.0.1:"+v;}
  umask(0077);if(detach){int r=detach_worker();if(r!=0)return r>0?0:2;}curl_global_init(CURL_GLOBAL_DEFAULT);int rc=0;

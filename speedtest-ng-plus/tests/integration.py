@@ -9,7 +9,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         self.server.get_count+=1
-        if self.server.rate_limit and self.path.startswith(('/__down?bytes=50000000','/garbage')):
+        if self.server.rate_limit and (self.path.startswith('/__down?bytes=50000000') or '/garbage' in self.path):
             self.send_response(429); self.send_header('Retry-After','180'); self.send_header('Content-Length','0'); self.end_headers(); return
         if self.path.startswith('/cdn-cgi/trace'):
             self.respond(f'ip={self.server.ip}\ncolo=TEST\n'.encode())
@@ -103,7 +103,7 @@ class Socks(socketserver.BaseRequestHandler):
 def start(server): threading.Thread(target=server.serve_forever,daemon=True).start();return server
 with tempfile.TemporaryDirectory() as tmp:
     d=pathlib.Path(tmp); key=d/'key.pem'; cert=d/'cert.pem'
-    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:spd-rudp.hostkey.ru,DNS:speedtest.59telecom.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru,DNS:speed.cloudflare.com','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:speedtest.59telecom.ru,DNS:st-mc.prits.ru,DNS:speedtest.galsnet.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru,DNS:spd-rudp.hostkey.ru,DNS:www.librespeed.fi,DNS:speed.fs-it.systems,DNS:ams.speedtest.clouvider.net,DNS:speedtest.cesnet.cz,DNS:amsspeed.sharktech.net,DNS:librespeed.turris.cz,DNS:fra.speedtest.clouvider.net,DNS:speed.cloudflare.com','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
         s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.download_requests=0;s.rejected_posts=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.active_downloads=0;s.peak_downloads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
@@ -171,18 +171,18 @@ with tempfile.TemporaryDirectory() as tmp:
     # The shared Russian catalog starts a real test immediately; no throughput preflight.
     auto_socks=Relay(('127.0.0.1',0),Socks)
     auto_socks.target=vpn.server_port
-    auto_socks.targets={'spd-rudp.hostkey.ru':direct.server_port,'speedtest.59telecom.ru':vpn.server_port}
+    auto_socks.targets={'speedtest.59telecom.ru':direct.server_port,'st-mc.prits.ru':vpn.server_port}
     start(auto_socks);env['SPEEDTEST_DIRECT_PORT']=str(auto_socks.server_address[1])
     before=vpn.get_count
     assert run('direct','auto')==0,state()
-    assert state()['server']=='https://spd-rudp.hostkey.ru',state()
+    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
     assert vpn.get_count==before,'fallback contacted without a real failure'
     # 413 reduces POST size within the same upload phase, without a second download.
     direct.max_post=2000000
     before=vpn.get_count
     old_rejections=direct.rejected_posts
     assert run('direct','auto')==0,state()
-    assert state()['server']=='https://spd-rudp.hostkey.ru',state()
+    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
     assert state()['upload_chunk_bytes']<=2000000 and direct.rejected_posts>old_rejections,state()
     assert 0<state()['upload_bytes']<=state()['upload_attempted_bytes']<=640000000,state()
     assert vpn.get_count==before,'413 contacted another endpoint'
@@ -191,35 +191,36 @@ with tempfile.TemporaryDirectory() as tmp:
     direct.fail_upload=True
     before=vpn.get_count
     assert run('direct','auto')!=0,state()
-    assert state()['server']=='https://spd-rudp.hostkey.ru' and state()['download_mbit']>0,state()
+    assert state()['server']=='https://speedtest.59telecom.ru/backend' and state()['download_mbit']>0,state()
     assert vpn.get_count==before,'upload failure restarted on another endpoint'
     direct.fail_upload=False
     print('PASS: adaptive POST size and no second download on upload failure')
     direct.fail_download=True
     assert run('direct','auto')==0,state()
-    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
+    assert state()['server']=='https://st-mc.prits.ru/backend',state()
     direct.fail_download=False
     direct.rate_limit=True
     (runtime/'cooldown').write_text(str(int(time.time())+180))
     (runtime/'cooldown-auto').write_text(str(int(time.time())+180))
     assert run('direct','auto')==0,state()
-    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
-    assert (runtime/'cooldown-hostkey').exists()
+    assert state()['server']=='https://st-mc.prits.ru/backend',state()
+    assert (runtime/'cooldown-59telecom').exists()
     before=direct.get_count
     assert run('direct','auto')==0,state()
     assert direct.get_count==before,'automatic selection contacted rate-limited operator'
-    auto_socks.targets['speed.cloudflare.com']=vpn.server_port
+    auto_socks.targets['www.librespeed.fi']=vpn.server_port
+    auto_socks.targets['speed.fs-it.systems']=vpn.server_port
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
-    assert state()['server']=='https://speed.cloudflare.com',state()
-    (runtime/'cooldown-cloudflare').write_text(str(int(time.time())+180))
+    assert state()['server']=='https://www.librespeed.fi/backend',state()
+    (runtime/'cooldown-helsinki').write_text(str(int(time.time())+180))
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
-    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
-    (runtime/'cooldown-cloudflare').unlink()
-    print('PASS: Russian DIRECT priority; VPN Cloudflare priority and domestic fallback; HTTP failure and 429 failover')
+    assert state()['server']=='https://speed.fs-it.systems/backend',state()
+    (runtime/'cooldown-helsinki').unlink()
+    print('PASS: Russian DIRECT priority; VPN Helsinki priority and Frankfurt fallback; HTTP failure and 429 failover')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
     (runtime/'cooldown').unlink()
-    (runtime/'cooldown-hostkey').unlink()
+    (runtime/'cooldown-59telecom').unlink()
     direct.rate_limit=False
     auto_socks.shutdown();auto_socks.server_close()
     direct.slow=True

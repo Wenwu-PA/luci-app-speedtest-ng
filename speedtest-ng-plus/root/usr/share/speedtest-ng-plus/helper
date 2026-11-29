@@ -13,10 +13,10 @@ load_endpoint() {
    host=${base#https://}; host=${host%%/*}
    host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
    if [ "${1:-direct}" != vpn ]; then
-     case "$host" in speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
+     case "$host" in www.librespeed.fi|speed.fs-it.systems|ams.speedtest.clouvider.net|speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
      [ "$backend" != cloudflare ] || backend=auto
    fi
-   if [ "$backend" = auto ]; then base=https://spd-rudp.hostkey.ru; fi
+   if [ "$backend" = auto ]; then base=https://speedtest.59telecom.ru/backend; fi
    if [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
 }
 cooldown() {
@@ -26,6 +26,10 @@ cooldown() {
    host=${host%%/*}
    host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
    case "$host" in
+     st-mc.prits.ru) key=prits;;
+     speedtest.galsnet.ru) key=galsnet;;
+     www.librespeed.fi) key=helsinki;;
+     speed.fs-it.systems) key=fsit;;
      speed.cloudflare.com) key=cloudflare;;
      fast.kabi.tk) key=kabi;;
      finew.openspeed.org) key=dhig;;
@@ -50,8 +54,8 @@ cooldown() {
    # Obsolete unscoped cooldown files cannot block independent operators.
    if [ "$backend" = auto ]; then
      earliest=
-     keys='hostkey 59telecom ppcom intercon'
-     [ "${1:-direct}" != vpn ] || keys="$keys cloudflare kabi librespeed inea clouvider sharktech cesnet turris dhig"
+     keys='59telecom prits galsnet ppcom intercon hostkey'
+     [ "${1:-direct}" != vpn ] || keys="$keys helsinki fsit clouvider cesnet sharktech turris cloudflare"
      for key in $keys; do
        read_until "$D/cooldown-$key"
        if [ "$until" -le "$now" ]; then earliest=0; break; fi
@@ -94,7 +98,7 @@ case "${1:-}" in
    exec 9>"$D/lock"
    flock -n 9 || err 'A test is already running'
    backend=$2; base=$3; port=$4; user=$5; password=$6
-   if [ "$backend" = auto ]; then base=https://spd-rudp.hostkey.ru; fi
+   if [ "$backend" = auto ]; then base=https://speedtest.59telecom.ru/backend; fi
    if [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
    case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
    case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
