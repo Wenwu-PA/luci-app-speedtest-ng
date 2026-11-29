@@ -65,6 +65,12 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
                 b=self.rfile.read(min(rem,65536))
                 if not b: break
                 rem-=len(b)
+            with self.server.upload_lock:
+                drop=getattr(self.server,'drop_upload_responses',0)>0
+                if drop:self.server.drop_upload_responses-=1
+            if drop:
+                self.close_connection=True
+                return
             if getattr(self.server,'upload_response_delay',0):time.sleep(self.server.upload_response_delay)
             self.respond()
         finally:
@@ -234,7 +240,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (runtime/'last-success-vpn-v2').write_text(f'{int(time.time())} librespeed https://catalog.example.test/special')
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://catalog.example.test/special',state()
-    print('PASS: dynamic cached catalog, individual URL resolution, automatic fallback and last-success')
+    # A failed preferred endpoint is moved behind healthy candidates on the next run.
+    key=14695981039346656037
+    for byte in b'https://catalog.example.test/special':
+        key=((key^byte)*1099511628211)&((1<<64)-1)
+    (runtime/f'vpn-degraded-{key}').write_text(str(int(time.time())+300))
+    assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
+    assert state()['server']=='https://speed.cloudflare.com',state()
+    print('PASS: dynamic cached catalog, individual URL resolution, automatic fallback and degraded endpoint ordering')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
     (runtime/'cooldown').unlink()
@@ -256,6 +269,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 0<tuned['upload_bytes']<=tuned['upload_attempted_bytes']<=640000000,tuned
     vpn.upload_response_delay=0
     print('PASS: VPN upload adapts to slow acknowledged POSTs without altering byte accounting')
+    vpn.drop_upload_responses=1
+    assert run('vpn','librespeed')==0,state()
+    recovered=state();assert recovered['upload_stream_errors']>=1 and recovered['upload_mbit']>0,recovered
+    assert recovered['upload_bytes']<recovered['upload_attempted_bytes']<=640000000,recovered
+    assert abs(recovered['upload_mbit']-recovered['upload_bytes']*8/recovered['upload_seconds']/1e6)<1e-6,recovered
+    print('PASS: one failed VPN upload stream does not invalidate acknowledged parallel requests')
     direct.slow=True
     p=subprocess.Popen(command('direct'),env=env)
     try:

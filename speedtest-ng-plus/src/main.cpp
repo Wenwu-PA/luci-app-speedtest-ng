@@ -208,7 +208,8 @@ static void measure_parallel(const string &url,bool upload){
   if(!pool.headers)throw runtime_error("Upload header allocation failed");
  }
  multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(streams)));
- int launched=0,active=0,completed=0;
+ int launched=0,active=0,completed=0,transport_errors=0;
+ string last_transport_error;
  const bool tune_vpn=upload&&mode=="vpn";
  const curl_off_t initial_payload=upload&&cooldown_key(base)=="59telecom"?4000000:tune_vpn?8000000:upload_chunk_bytes;
  curl_off_t next_payload=initial_payload, payload_ceiling=upload&&cooldown_key(base)=="59telecom"?4000000:upload_chunk_bytes;
@@ -224,7 +225,8 @@ static void measure_parallel(const string &url,bool upload){
   memset(s.error,0,sizeof s.error);
   configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),s.payload,true,s.error);
   curl_easy_setopt(s.easy,CURLOPT_NOPROGRESS,1L);
-  if(timed_download){const long ms=max(1L,static_cast<long>(ceil((measurement_seconds-elapsed(phase_start))*1000)));curl_easy_setopt(s.easy,CURLOPT_TIMEOUT_MS,ms);curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,min(3000L,ms));}
+  if(vpn)curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,6000L);
+  if(timed_download){const long ms=max(1L,static_cast<long>(ceil((measurement_seconds-elapsed(phase_start))*1000)));curl_easy_setopt(s.easy,CURLOPT_TIMEOUT_MS,ms);curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,min(6000L,ms));}
   if(upload){
    curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
    curl_easy_setopt(s.easy,CURLOPT_EXPECT_100_TIMEOUT_MS,250L);
@@ -245,6 +247,7 @@ static void measure_parallel(const string &url,bool upload){
  fill();
  last=Clock::now();
  while(active>0||(vpn&&can_launch()&&elapsed(phase_start)<measurement_seconds)){
+  if(cancelled())throw runtime_error("Cancelled");
   if(active==0){fill();if(active==0){usleep(20000);continue;}}
   if(cancelled())throw runtime_error("Cancelled");
   int running=0;multi_check(curl_multi_perform(pool.multi,&running));
@@ -275,6 +278,21 @@ static void measure_parallel(const string &url,bool upload){
     if(timed_download&&result==CURLE_OPERATION_TIMEDOUT&&elapsed(phase_start)>=measurement_seconds-0.02){
      if(code>=200&&code<300){phase_bytes+=bytes;num(state,"download_window_limited",1);}
      else if(code!=0)throw runtime_error(stage+" HTTP "+to_string(code));
+     else {++transport_errors;last_transport_error=stage+": "+curl_error(result,s.error);}
+     break;
+    }
+    // An independent VPN stream can fail without invalidating the others.
+    // Do not suppress HTTP errors, TLS verification, proxy auth or 429.
+    if(vpn&&code<300&&
+       (result==CURLE_OPERATION_TIMEDOUT||result==CURLE_COULDNT_CONNECT||
+        result==CURLE_SEND_ERROR||result==CURLE_RECV_ERROR||result==CURLE_GOT_NOTHING||
+        result==CURLE_PARTIAL_FILE)){
+     ++transport_errors;
+     last_transport_error=stage+": "+curl_error(result,s.error);
+     cerr<<stamp()<<" ["<<mode<<"/"<<stage<<"] stream failed: "<<last_transport_error<<'\n';
+     if(upload&&result==CURLE_OPERATION_TIMEDOUT)next_payload=max(min_upload_chunk,next_payload/2);
+     // An interrupted POST is never credited, nor is an aborted GET
+     // except at the deliberately configured download deadline above.
      break;
     }
     if(result!=CURLE_OK)throw runtime_error(stage+": "+curl_error(result,s.error));
@@ -303,7 +321,11 @@ static void measure_parallel(const string &url,bool upload){
   }
   if(active>0){int ready=0;multi_check(curl_multi_poll(pool.multi,nullptr,0,100,&ready));}
  }
- if(completed==0&&(!timed_download||phase_bytes<=0))throw runtime_error(upload?"No completed uploads":"Incomplete download");
+ if(vpn)num(state,upload?"upload_stream_errors":"download_stream_errors",transport_errors);
+ if(completed==0&&(!timed_download||phase_bytes<=0)){
+  if(!last_transport_error.empty())throw runtime_error(last_transport_error);
+  throw runtime_error(upload?"No completed uploads":"Incomplete download");
+ }
  double seconds=elapsed(phase_start),rate=double(phase_bytes)*8/max(seconds,0.000001)/1e6;
  num(state,upload?"upload_mbit":"download_mbit",rate);
  num(state,upload?"upload_bytes":"download_bytes",phase_bytes);
@@ -413,6 +435,27 @@ static bool retryable_endpoint_failure(const exception &e){
         msg=="No completed uploads";
 }
 static string preference_path(const string &selected){return dir+"/last-success-"+selected+(selected=="vpn"?"-v2":"");}
+// This is a soft preference, not an operator cooldown. Explicit selection
+// still works; HTTP 429 remains enforced separately.
+static string vpn_penalty_path(const string &url){
+ uint64_t h=UINT64_C(14695981039346656037);
+ for(unsigned char c:url){h^=c;h*=UINT64_C(1099511628211);}
+ return dir+"/vpn-degraded-"+to_string(h);
+}
+static bool vpn_degraded(const string &url){
+ long long until=0;ifstream f(vpn_penalty_path(url));f>>until;
+ return until>static_cast<long long>(time(nullptr));
+}
+static void mark_vpn_degraded(const string &url){
+ const string path=vpn_penalty_path(url),tmp=path+".new";
+ ofstream f(tmp);f<<static_cast<long long>(time(nullptr))+300<<"\n";f.close();
+ if(!f||rename(tmp.c_str(),path.c_str())!=0)unlink(tmp.c_str());
+}
+static bool vpn_good_result(){
+ json_object *d=nullptr,*u=nullptr;
+ return json_object_object_get_ex(state,"download_mbit",&d)&&json_object_object_get_ex(state,"upload_mbit",&u)&&
+        json_object_get_double(d)>=5.0&&json_object_get_double(u)>=5.0;
+}
 static vector<TestEndpoint> automatic_queue(const string &selected,bool with_iperf){
  vector<TestEndpoint> catalog;
  if(with_iperf)for(const auto &url:iperf_servers)catalog.emplace_back("iperf3",url);
@@ -429,8 +472,9 @@ static vector<TestEndpoint> automatic_queue(const string &selected,bool with_ipe
  if(cached>>when>>eng>>url){
   const auto now=static_cast<long long>(time(nullptr));
   auto it=find(catalog.begin(),catalog.end(),TestEndpoint{eng,url});
-  if(it!=catalog.end()&&when<=now&&now-when<600)rotate(catalog.begin(),it,it+1);
+  if(it!=catalog.end()&&when<=now&&now-when<600&&(selected!="vpn"||!vpn_degraded(url)))rotate(catalog.begin(),it,it+1);
  }
+ if(selected=="vpn")stable_partition(catalog.begin(),catalog.end(),[](const TestEndpoint &v){return !vpn_degraded(v.second);});
  return catalog;
 }
 static void remember_endpoint(const string &selected){
@@ -473,11 +517,19 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
    record();publish();
   }else{
    for(;;){
-    try{run(selected);if(automatic_selection){json_object *v=nullptr;if(selected!="vpn"||(json_object_object_get_ex(state,"download_mbit",&v)&&json_object_get_double(v)>=5.0))remember_endpoint(selected);else unlink(preference_path(selected).c_str());}break;}
+    try{run(selected);if(automatic_selection){
+     if(selected!="vpn"||vpn_good_result()){
+      if(selected=="vpn")unlink(vpn_penalty_path(base).c_str());
+      remember_endpoint(selected);
+     }else {mark_vpn_degraded(base);unlink(preference_path(selected).c_str());}
+    }break;}
     catch(const exception &e){
      // Once meaningful download data has arrived, never silently start a second test.
      // A failed upload leaves the completed download visible; the next click may select a new server.
-     if(automatic_selection)unlink(preference_path(selected).c_str());
+     if(automatic_selection){
+      unlink(preference_path(selected).c_str());
+      if(selected=="vpn"&&!cancelled()&&retryable_endpoint_failure(e)&&!dynamic_cast<const RateLimited*>(&e))mark_vpn_degraded(base);
+     }
      if(!automatic_selection||download_started||stage=="upload"||!retryable_endpoint_failure(e))throw;
      const string failed_base=base;
      if(!choose_auto_server(next,catalog))throw;
