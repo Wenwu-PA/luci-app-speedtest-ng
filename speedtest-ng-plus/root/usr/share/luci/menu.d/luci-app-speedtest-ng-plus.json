@@ -1,6 +1,6 @@
 {
   "admin/network/speedtest-ng-plus": {
-    "title": "Speedtest NG+",
+    "title": "Speedtest by Wenwu",
     "order": 95,
     "action": {"type":"view","path":"speedtest-ng-plus/index"},
     "depends": {"acl":["luci-app-speedtest-ng-plus"]}

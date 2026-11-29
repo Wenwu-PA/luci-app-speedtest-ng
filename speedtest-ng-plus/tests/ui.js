@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Deterministic DOM/RPC/clock fixture, no browser or network required.
+const assert = require('node:assert/strict');
+const fsNode = require('node:fs');
+const source = fsNode.readFileSync(__dirname+'/../htdocs/luci-static/resources/view/speedtest-ng-plus/index.js','utf8');
+const nodes=[];let now=0,seq=0,active=false,fail=false,starts=0;
+let state={mode:'vpn',status:'done',stage:'done',download_mbit:347.42,upload_mbit:162.9,live_mbit:162.9};
+const timers=new Map(), frames=new Map();
+function later(fn,delay){const id=++seq;timers.set(id,{fn,at:now+delay});return id;}
+function clear(id){timers.delete(id);}
+function raf(fn){const id=++seq;frames.set(id,fn);return id;}
+function caf(id){frames.delete(id);}
+async function advance(ms){
+ const end=now+ms;
+ while(now<end){
+  now=Math.min(end,now+16);
+  const work=[...frames];frames.clear();for(const [,f] of work)f(now);
+  for(const [id,t] of [...timers])if(t.at<=now&&timers.has(id)){timers.delete(id);await t.fn();}
+  await Promise.resolve();
+ }
+}
+function E(tag,attrs,children){const n={tag,attrs,children:Array.isArray(children)?children:[],textContent:typeof children==='string'?children:'',style:{},isConnected:true,className:attrs.class||'',disabled:false,value:attrs.value||'',append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},addEventListener(){},checkValidity(){return true}};nodes.push(n);return n;}
+const rpc={exec:async(_,args)=>{
+ let value;
+ switch(args[0]){
+ case 'status':if(fail)throw Error('XHR timeout');value={busy:active,state};break;
+ case 'history':value=[{mode:'vpn',download_mbit:347.42,upload_mbit:162.9}];break;
+ case 'start':starts++;active=true;state={mode:args[1],status:'running',stage:'download',live_mbit:0};value={ok:true};break;
+ case 'stop':active=false;state={...state,status:'cancelled'};value={ok:true};break;
+ case 'logs':value={log:''};break;
+ default:throw Error(args[0]);
+ }
+ return {code:0,stdout:JSON.stringify(value)};
+}};
+const view=new Function('view','fs','ui','uci','E','document','navigator','window','performance','setTimeout','clearTimeout','requestAnimationFrame','cancelAnimationFrame',source)({extend:x=>x},rpc,{}, {get:()=>null,load:async()=>null},E,{documentElement:{lang:'en'},hidden:false},{language:'en'},{matchMedia:()=>({matches:false})},{now:()=>now},later,clear,raf,caf);
+(async()=>{
+ view.render(await view.load());
+ const speed=nodes.find(n=>n.attrs.class==='st-vector-number'),btn=x=>nodes.find(n=>n.tag==='button'&&n.textContent===x);
+ const vector=new Function(source.slice(source.indexOf('function vector'),source.indexOf('return view.extend'))+';return vector;')();
+ for(let row=0;row<6;row++)for(let v of [0,1,10,250,499,500,1000]){
+  const parts=vector(v,500,row);assert.equal(parts.join('').length,60);
+  if(v===0)assert.equal(parts[4],'.'.repeat(60));
+ }
+ assert.equal(speed.textContent,'0.00');
+ assert.ok(nodes.some(n=>n.tag==='h2'&&n.textContent==='Speedtest by Wenwu'));
+ await btn('Start').attrs.click();
+ state.live_mbit=300;await advance(700);assert.equal(speed.textContent,'300.00');
+ state={...state,stage:'upload',download_mbit:350,live_mbit:180};await advance(700);assert.equal(speed.textContent,'180.00');
+ fail=true;await advance(350);assert.equal(speed.textContent,'180.00');assert.ok(btn('Start').disabled);
+ await btn('Start').attrs.click();assert.equal(starts,1);
+ fail=false;await advance(350);
+ active=false;state={...state,status:'done',stage:'done',upload_mbit:170,live_mbit:170};
+ await advance(500);assert.equal(speed.textContent,'170.00');
+ await advance(1700);assert.equal(speed.textContent,'0.00');
+ assert.ok(nodes.some(n=>n.tag==='strong'&&n.textContent==='350.00 Mbit/s'));
+ await advance(4500);assert.equal(speed.textContent,'0.00');
+ await btn('Start').attrs.click();state.live_mbit=210;await advance(700);assert.equal(speed.textContent,'210.00');
+ active=false;state={...state,status:'done',stage:'done',upload_mbit:210};await advance(350);
+ await btn('Start').attrs.click();state.live_mbit=275;await advance(1600);assert.equal(speed.textContent,'275.00');
+ await btn('Stop').attrs.click();await advance(800);assert.equal(speed.textContent,'0.00');
+ console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
+})().catch(e=>{console.error(e);process.exitCode=1;});

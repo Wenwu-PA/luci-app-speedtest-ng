@@ -1,10 +1,10 @@
-# Speedtest NG+
+# Speedtest by Wenwu
 
 Lightweight, native network speed testing for OpenWrt.
 
 **DIRECT / VPN · C++17 · LuCI · Forkop**
 
-Speedtest NG+ is a fork of [Speedtest NG](https://github.com/vad-b/luci-app-speedtest-ng) maintained by [Wenwu-PA](https://github.com/Wenwu-PA). It measures internet performance directly from the router, independently of the client browser.
+Speedtest by Wenwu is a fork of [Speedtest NG](https://github.com/vad-b/luci-app-speedtest-ng) maintained by [Wenwu-PA](https://github.com/Wenwu-PA). It measures internet performance directly from the router, independently of the client browser.
 
 ## Features
 
@@ -12,13 +12,13 @@ Speedtest NG+ is a fork of [Speedtest NG](https://github.com/vad-b/luci-app-spee
 - Native C++17 engine with libcurl and json-c.
 - Four concurrent HTTPS upload streams, single-connection download.
 - Cloudflare and LibreSpeed, with automatic endpoint selection.
-- Animated Vector ASCII gauge, native LuCI themes, Russian and English UI.
+- Animated six-row Vector ASCII gauge, automatic return to zero after a test, native LuCI themes, Russian and English UI.
 - HTTP latency, jitter, failed probes, external IP, bounded history and JSON export.
 - Bounded diagnostic journal in RAM. No resident measurement process.
 
 ## Screenshots
 
-![Speedtest NG+ Vector interface](docs/images/ngplus-vector.webp)
+![Vector interface, v0.1.6 (before rebranding)](docs/images/ngplus-vector.webp)
 
 ## Installation
 
@@ -26,7 +26,7 @@ OpenWrt 24.10 (IPK) and 25.12 (APK), MediaTek Filogic / aarch64_cortex-a53 build
 
 For OpenWrt 24.10, copy the IPK to the router and install with `opkg install /tmp/luci-app-speedtest-ng-plus_*.ipk`. If using Forkop 2.0.0 with a connection section named `main`, run `/usr/share/speedtest-ng-plus/setup-forkop` once, then `/etc/init.d/rpcd restart` and sign in to LuCI again.
 
-Open **Network → Speedtest NG+**.
+Open **Network → Speedtest by Wenwu**.
 
 ## Build
 
@@ -41,9 +41,9 @@ Use `bash build.sh apk` for the APK target. See [technical documentation](speedt
 
 ## Measurement notes
 
-The test runs on the router itself. HTTP latency is not ICMP ping; failed HTTP probes are not packet loss. Different routes may reach different Cloudflare locations. Throughput depends on the server, VPN protocol, router and connection. NG+ is not an Ookla client.
+The test runs on the router itself. HTTP latency is not ICMP ping; failed HTTP probes are not packet loss. Different routes may reach different Cloudflare locations. Throughput depends on the server, VPN protocol, router and connection. Speedtest by Wenwu is not an Ookla client.
 
 ## Upstream and license
 
-The original Speedtest NG implementation remains in the repository; its documentation is preserved in [README.upstream.md](README.upstream.md). NG+ is a separate package under [GPL-3.0](LICENSE).
+The original Speedtest NG implementation remains in the repository; its documentation is preserved in [README.upstream.md](README.upstream.md). Speedtest by Wenwu is a separate package under [GPL-3.0](LICENSE).
 

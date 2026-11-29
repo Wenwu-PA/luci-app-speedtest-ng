@@ -16,23 +16,27 @@ const fmt = (n, unit) => typeof n === 'number' && isFinite(n) ? n.toFixed(2) + '
 const el = (tag, attrs, children) => E(tag, attrs || {}, children == null ? [] : children);
 const button = (label, fn, primary) => el('button', {'class': 'cbi-button '+(primary?'cbi-button-action':'cbi-button-neutral'), 'type':'button','click':fn}, label);
 const text = (n,v) => { n.textContent = v; };
-const stageNames = { route:tr('Route','Маршрут'), latency:tr('Latency','Задержка'), download:tr('Download','Загрузка'), upload:tr('Upload','Отдача'), done:tr('Complete','Готово') };
+const stageNames = { route:tr('Preparing','Подготовка'), latency:tr('Latency test','Тест задержки'), download:tr('Download test','Тест загрузки'), upload:tr('Upload test','Тест отдачи'), done:tr('Complete','Готово') };
 
-// Vector: 60 columns, five rows; update only text spans, not the DOM tree.
+// Vector: tapered six-row ASCII beam. No canvas, fonts or external assets.
 function vector(speed, max, row) {
-    const n=60, head=Math.max(0,Math.min(n, speed/Math.max(1,max)*n));
-    const lit=Math.ceil(head), hot=lit>0&&head<n?1:0, warm=Math.min(2,lit-hot);
-    return [(row===0||row===4?':':'#').repeat(lit-hot-warm), '+'.repeat(warm),
-        '*'.repeat(hot), '.'.repeat(n-lit)];
+    const n=60, ratio=Math.max(0,Math.min(1,speed/Math.max(1,max)));
+    const tip=Math.ceil(n*ratio), inset=[2,1,0,0,1,2][row];
+    const lit=ratio>=1?n:Math.max(0,tip-inset);
+    const hot=lit>0&&lit<n?1:0, warm=Math.min(3,lit-hot);
+    const fade=Math.min(4,lit-hot-warm);
+    const glyph=row===0||row===5?':':row===1||row===4?'=':'#';
+    return [glyph.repeat(fade),glyph.repeat(lit-hot-warm-fade),'+'.repeat(warm),
+        '*'.repeat(hot),'.'.repeat(n-lit)];
 }
 return view.extend({
     load:function(){return Promise.all([uci.load('speedtest-ng-plus'),call(['status']),call(['history'])]);},
     render:function(data){
-        let selected='direct', busy=false, currentTab='test', lastHistory=data[2], lastState=data[1];
+        let selected=data[1].state?.mode==='vpn'?'vpn':'direct', busy=false, currentTab='test', lastHistory=data[2], lastState=data[1];
         const error=el('div',{'role':'alert','style':'margin:8px 0;color:var(--error-color,#d66)'},'');
         const speed=el('div',{'class':'st-vector-number'},'0.00');
         const unit=el('div',{'class':'st-vector-unit'},tr('Mbit/s','Мбит/с'));
-        const cells=Array.from({length:5},()=>[el('span',{'class':'st-vector-fill'}),el('span',{'class':'st-vector-fill'}),el('span',{'class':'st-vector-head'}),el('span',{'class':'st-vector-track'})]);
+        const cells=Array.from({length:6},()=>['tail','fill','warm','head','track'].map(c=>el('span',{'class':'st-vector-'+c})));
         const arc=el('div',{'class':'st-vector-grid','aria-hidden':'true'},cells.map(row=>el('div',{'class':'st-vector-row'},row)));
         const ticks=Array.from({length:6},(_,i)=>el('span',{},String(i*100)));
         const scale=el('div',{'class':'st-vector-scale','aria-hidden':'true'},ticks);
@@ -44,7 +48,7 @@ return view.extend({
         function diagnostic(source,message){const key=source+': '+message;if(key===lastLogged)return;lastLogged=key;browserLog.push(new Date().toISOString()+' ['+source+'] '+message);if(browserLog.length>60)browserLog.shift();renderLog();}
         function renderLog(){text(logText,[routerLog,browserLog.join('\n')].filter(Boolean).join('\n')||tr('No errors recorded','Ошибок нет'));}
         async function loadLogs(){try{const r=await call(['logs']);routerLog=typeof r.log==='string'?r.log:'';renderLog();}catch(e){diagnostic('logs',e.message);}}
-        const stage=el('div',{'style':'opacity:.75;margin:4px 0'},tr('Ready','Готов к тесту'));
+        const stage=el('div',{'class':'st-vector-stage'},tr('Ready','Готов к тесту'));
         const route=el('div',{'style':'overflow-wrap:anywhere;opacity:.85'},'—');
         const rows=[['download_mbit',tr('Download','Загрузка'),'Mbit/s'],['upload_mbit',tr('Upload','Отдача'),'Mbit/s'],['ping_ms',tr('HTTP latency','HTTP-задержка'),'ms'],['jitter_ms',tr('Jitter','Джиттер'),'ms'],['failed_probes',tr('Failed HTTP probes','Ошибки HTTP-проб'),'']];
         const metrics=rows.map(([k,label,unit])=>{let n=el('strong',{'style':'font-size:1.2rem'},'—');return {k,unit,n,row:el('div',{'class':'st-metric'},[el('span',{},label),n])};});
@@ -70,11 +74,46 @@ return view.extend({
             table.replaceChildren(header,...items);
         }
         function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked;stop.disabled=pending||(!busy&&!unknown);}
-        let frame=0, displayed=0, target=-1, gaugeMax=500, lastFrame=0;
+        let frame=0, displayed=0, target=-1, gaugeMax=500, lastFrame=0, resetTimer=0, resetGeneration=0;
         const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
         function drawGauge(v){displayed=v;for(let y=0;y<cells.length;y++){const parts=vector(v,gaugeMax,y);cells[y].forEach((n,i)=>{if(n.textContent!==parts[i])text(n,parts[i]);});}text(speed,v.toFixed(2));}
-        function animateGauge(v,max){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now(),duration=240;lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=32){drawGauge(from+(v-from)*(1-Math.pow(1-p,3)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
-        function show(s){busy=!!s.busy;const r=s.state||{};let v=Number(r.live_mbit)||0;if(!busy&&r.status==='done')v=Number(r.download_mbit)||0;const peak=Math.max(v,Number(r.download_mbit)||0,Number(r.upload_mbit)||0);const max=Math.max(500,Math.ceil(peak/250)*250,busy?gaugeMax:500);animateGauge(v,max);text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(stageNames[r.stage]||tr('Ready','Готов'))+(r.status==='cancelled'?' · '+tr('Cancelled','Отменено'):r.status==='error'?' · '+tr('Failed','Ошибка'):''));text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');metrics.forEach(x=>text(x.n,x.k==='failed_probes'?(typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—'):fmt(r[x.k],x.unit)));if(r.error||r.warning){text(error,r.error||r.warning);diagnostic(r.stage||'engine',r.error||r.warning);}else if(r.status==='running'||r.status==='done')text(error,'');syncButtons();}
+        function animateGauge(v,max,duration=240){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now();lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=32){drawGauge(from+(v-from)*(1-Math.pow(1-p,3)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
+        function cancelReset(){clearTimeout(resetTimer);resetTimer=0;resetGeneration++;}
+        function updateGauge(r,wasBusy){
+            const v=Math.max(0,Number(r.live_mbit)||0);
+            const peak=Math.max(v,Number(r.download_mbit)||0,Number(r.upload_mbit)||0);
+            const max=Math.max(500,Math.ceil(peak/250)*250,busy?gaugeMax:500);
+            if(busy){
+                cancelReset();
+                animateGauge(v,max);
+            }else if(wasBusy){
+                cancelReset();
+                const generation=resetGeneration;
+                // Keep the final measured upload visible briefly, then return to idle.
+                // Subsequent idle polls must not replay the final result or restart the timer.
+                if(r.status==='done'){
+                    animateGauge(Math.max(0,Number(r.upload_mbit)||v),max);
+                    resetTimer=setTimeout(()=>{
+                        resetTimer=0;
+                        if(generation===resetGeneration&&!busy&&arc.isConnected)
+                            animateGauge(0,gaugeMax,650);
+                    },1000);
+                }else animateGauge(0,max,650);
+            }else if(target<0){
+                // Loading an already finished test should show an idle gauge.
+                animateGauge(0,500);
+            }
+        }
+        function show(s){
+            const wasBusy=busy;busy=!!s.busy;const r=s.state||{};
+            updateGauge(r,wasBusy);
+            text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(r.status==='error'?tr('Failed','Ошибка'):r.status==='cancelled'?tr('Cancelled','Отменено'):(stageNames[r.stage]||tr('Ready','Готов'))));
+            text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');
+            metrics.forEach(x=>text(x.n,x.k==='failed_probes'?(typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—'):fmt(r[x.k],x.unit)));
+            if(r.error||r.warning){text(error,r.error||r.warning);diagnostic(r.stage||'engine',r.error||r.warning);}
+            else if(r.status==='running'||r.status==='done')text(error,'');
+            syncButtons();
+        }
         function refresh(){
             if(inFlight)return inFlight;
             inFlight=call(['status']).then(async s=>{
@@ -93,7 +132,7 @@ return view.extend({
         function schedule(){clearTimeout(timer);if(!root||!root.isConnected)return;timer=setTimeout(async()=>{if(!root.isConnected)return;await refresh();schedule();},document.hidden?3000:(busy||pending||unknown?250:2000));}
         const test=el('div',{},[el('div',{'class':'st-controls'},modes),el('section',{'class':'cbi-section st-box'},[el('div',{'class':'st-layout'},[el('div',{'style':'text-align:center;min-width:0;padding:12px'},[stage,speed,unit,vectorBox]),el('div',{},metrics.map(x=>x.row))]),el('div',{'class':'st-controls'},[start,stop]),el('div',{'class':'st-meta'},[el('strong',{},tr('Endpoint / route','Сервер / маршрут')),route])])]);
         const htitle=el('h3',{},tr('History','История'));
-        const exportBtn=button(tr('Export JSON','Экспорт JSON'),()=>{const a=document.createElement('a'), url=URL.createObjectURL(new Blob([JSON.stringify(lastHistory,null,2)],{type:'application/json'}));a.href=url;a.download='speedtest-ng-plus.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+        const exportBtn=button(tr('Export JSON','Экспорт JSON'),()=>{const a=document.createElement('a'), url=URL.createObjectURL(new Blob([JSON.stringify(lastHistory,null,2)],{type:'application/json'}));a.href=url;a.download='speedtest-by-wenwu.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
         const historyBlock=el('section',{'class':'cbi-section'},[htitle,table,exportBtn]);
         const settings=el('section',{'class':'cbi-section','style':'display:none'},[]);
         const cfg=(k,d)=>uci.get('speedtest-ng-plus','main',k)||d;
@@ -108,9 +147,9 @@ return view.extend({
         settings.append(field(tr('Engine','Движок'),engine),field(tr('HTTPS endpoint / LibreSpeed backend URL','HTTPS-адрес / backend LibreSpeed'),base),field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass),button(tr('Save','Сохранить'),()=>{if(busy||pending||unknown){text(error,tr('Stop the test first','Сначала останови тест'));return;}if(!base.value.startsWith('https://')||!port.checkValidity()){text(error,'Invalid endpoint / port');return;}call(['settings',engine.value,base.value,port.value,user.value,pass.value]).then(()=>text(error,tr('Saved','Сохранено'))).catch(e=>text(error,e.message));},true));
         const logs=el('section',{'class':'cbi-section','style':'display:none'},[el('h3',{},tr('Error log','Журнал ошибок')),el('p',{},tr('Router errors (until reboot) and browser errors (this session).','Ошибки роутера до перезагрузки и ошибки текущей сессии браузера.')),button(tr('Refresh','Обновить'),loadLogs),logText]);
         const tabs=['test','history','settings','logs'].map((t,i)=>button([tr('Speed test','Тест скорости'),tr('History','История'),tr('Settings','Настройки'),tr('Errors','Ошибки')][i],()=>{currentTab=t;test.style.display=t==='test'?'':'none';settings.style.display=t==='settings'?'':'none';logs.style.display=t==='logs'?'':'none';historyBlock.style.display=t==='test'||t==='history'?'':'none';if(t==='logs')loadLogs();tabs.forEach((b,j)=>b.className='cbi-button '+(j===i?'cbi-button-action':'cbi-button-neutral'));historyView();},i===0));
-        const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}.st-vector-number{font-size:clamp(2rem,5vw,3rem);font-weight:600;line-height:1.15;letter-spacing:-.045em;font-variant-numeric:tabular-nums}.st-vector-unit{opacity:.65;font-size:.8rem;margin:4px 0 20px}.st-vector-box{container-type:inline-size;width:100%;max-width:440px;margin:0 auto;padding-bottom:12px}.st-vector-grid{font-family:monospace;font-size:clamp(5px,1vw,12px);font-size:clamp(5px,2.5cqw,12px);line-height:1;letter-spacing:0;width:60ch;margin:auto;white-space:pre;font-weight:600;text-align:left}.st-vector-row{height:1em;white-space:pre}.st-vector-fill{color:var(--primary-color,#729fcb)}.st-vector-head{color:inherit}.st-vector-track{opacity:.19}.st-vector-scale{display:flex;justify-content:space-between;opacity:.65;font-size:.72rem;font-variant-numeric:tabular-nums;margin:10px auto 0;width:92%}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');
+        const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}.st-vector-stage{font-size:.8rem;opacity:.72;letter-spacing:.035em;margin:4px 0 10px}.st-vector-number{font-size:clamp(2.5rem,5vw,3.5rem);font-weight:650;line-height:1.05;letter-spacing:-.055em;font-variant-numeric:tabular-nums}.st-vector-unit{opacity:.65;font-size:.8rem;margin:8px 0 24px}.st-vector-box{container-type:inline-size;width:100%;max-width:440px;margin:0 auto;padding-bottom:12px}.st-vector-grid{font-family:monospace;font-size:clamp(5px,1vw,12px);font-size:clamp(5px,2.5cqw,12px);line-height:1;letter-spacing:0;width:60ch;margin:auto;white-space:pre;font-weight:600;text-align:left}.st-vector-row{height:1em;white-space:pre}.st-vector-tail,.st-vector-fill,.st-vector-warm{color:var(--primary-color,#729fcb)}.st-vector-tail{opacity:.48}.st-vector-warm{opacity:.83}.st-vector-head{color:inherit;font-weight:900;text-shadow:0 0 .45em currentColor}.st-vector-track{opacity:.15}.st-vector-scale{display:flex;justify-content:space-between;opacity:.65;font-size:.72rem;font-variant-numeric:tabular-nums;margin:10px auto 0;width:92%;border-top:1px solid var(--border-color,rgba(128,128,128,.22));padding-top:8px}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');
         show(lastState);historyView();renderLog();
-        root=el('div',{},[style,el('h2',{},'Speedtest NG+'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),connectionNotice,error,test,historyBlock,settings,logs]);
+        root=el('div',{},[style,el('h2',{},'Speedtest by Wenwu'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),connectionNotice,error,test,historyBlock,settings,logs]);
         timer=setTimeout(schedule,0);return root;
     },
     handleSaveApply:null,handleSave:null,handleReset:null

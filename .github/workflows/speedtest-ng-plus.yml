@@ -29,6 +29,7 @@ jobs:
           /tmp/speedtest-ng-plus --selftest
           python3 tests/integration.py /tmp/speedtest-ng-plus
           node --check htdocs/luci-static/resources/view/speedtest-ng-plus/index.js
+          node tests/ui.js
           sh -n root/usr/share/speedtest-ng-plus/helper
           sh -n root/usr/share/speedtest-ng-plus/setup-forkop
           sh -n root/usr/share/speedtest-ng-plus/check-routes

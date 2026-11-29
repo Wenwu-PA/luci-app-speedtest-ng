@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 include $(TOPDIR)/rules.mk
 PKG_NAME:=luci-app-speedtest-ng-plus
-PKG_VERSION:=0.1.6
+PKG_VERSION:=0.1.7
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-only
 include $(INCLUDE_DIR)/package.mk
@@ -10,7 +10,7 @@ define Package/luci-app-speedtest-ng-plus
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=Speedtest NG+ (DIRECT / VPN)
+  TITLE:=Speedtest by Wenwu (DIRECT / VPN)
   DEPENDS:=+luci-base +libcurl +libjson-c +libstdcpp +flock +ca-bundle +ucode +ucode-mod-fs
 endef
 
