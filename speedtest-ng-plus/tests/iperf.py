@@ -156,6 +156,7 @@ with tempfile.TemporaryDirectory() as tmp:
             env['SPEEDTEST_DIRECT_PORT']=saved_direct
         assert state()['mode']=='vpn' and state()['route_transport']=='vpn_socks_tcp' and state()['upload_mbit']==100,state()
         assert relay.directions==['download','upload'],relay.directions
+        assert state()['latency_type']=='tcp_loaded' and state()['ping_ms']==8 and 'tcp_connect_probes' not in state(),state()
         assert ('iperf.fegis.nu',5201) in relay.targets,relay.targets
         env['SPEEDTEST_PROXY_AUTH']='test:secret'
         relay.targets.clear()

@@ -324,8 +324,9 @@ static string run_iperf(const string &route){
  iperf_phase(host,port,false,streaming,relay.get());
  iperf_phase(host,port,true,streaming,relay.get());
  relay.reset();
- iperf_connect_latency(address);
- if(mode=="direct")iperf_metadata();
+ // Local SOCKS CONNECT can be acknowledged before the actual remote handshake.
+ // In VPN mode retain only the remote sender RTT, when supplied by iPerf3.
+ if(mode=="direct"){iperf_connect_latency(address);iperf_metadata();}
  put(state,"stage","done");put(state,"status","done");publish();
  return json_string(state,"exit_ip");
 }

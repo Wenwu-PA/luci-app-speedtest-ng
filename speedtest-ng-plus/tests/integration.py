@@ -259,7 +259,10 @@ with tempfile.TemporaryDirectory() as tmp:
     (runtime/f'vpn-degraded-{key}').write_text(str(int(time.time())+300))
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://speed.cloudflare.com',state()
-    print('PASS: dynamic cached catalog, individual URL resolution, automatic fallback and degraded endpoint ordering')
+    (runtime/'last-success-vpn-v2').write_text(f'{int(time.time())} iperf3 iperf3://iperf.fegis.nu:5201')
+    assert run('vpn','auto-vpn',port=auto_socks.server_address[1])==0,state()
+    assert state()['server']=='https://speed.cloudflare.com' and state()['backend']=='cloudflare',state()
+    print('PASS: automatic VPN prefers HTTPS despite cached iPerf3; dynamic catalog and fallback')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
     (runtime/'cooldown').unlink()

@@ -510,7 +510,7 @@ static bool vpn_good_result(){
 }
 static vector<TestEndpoint> automatic_queue(const string &selected,bool with_iperf){
  vector<TestEndpoint> catalog;
- if(with_iperf&&(selected!="vpn"||auth.empty()))for(const auto &url:(selected=="vpn"?vpn_iperf_servers:iperf_servers))catalog.emplace_back("iperf3",url);
+ if(with_iperf&&selected=="direct")for(const auto &url:iperf_servers)catalog.emplace_back("iperf3",url);
  const auto &https=selected=="vpn"?vpn_servers:direct_servers;
  if(selected=="vpn"){
   const auto fresh=load_vpn_catalog();
@@ -518,15 +518,22 @@ static vector<TestEndpoint> automatic_queue(const string &selected,bool with_ipe
   for(const auto &v:https)if(find(direct_servers.begin(),direct_servers.end(),v)==direct_servers.end())catalog.push_back(v);
   for(const auto &v:fresh)if(find(catalog.begin(),catalog.end(),v)==catalog.end())catalog.push_back(v);
   for(const auto &v:direct_servers)if(find(catalog.begin(),catalog.end(),v)==catalog.end())catalog.push_back(v);
+  // TCP remains available for explicit tests and as a last resort, not a default.
+  if(with_iperf&&auth.empty())for(const auto &url:vpn_iperf_servers)catalog.emplace_back("iperf3",url);
  }else catalog.insert(catalog.end(),https.begin(),https.end());
  // Remember only complete tests, for ten minutes. No active ranking/probes.
  ifstream cached(preference_path(selected));long long when=0;string eng,url;
  if(cached>>when>>eng>>url){
   const auto now=static_cast<long long>(time(nullptr));
   auto it=find(catalog.begin(),catalog.end(),TestEndpoint{eng,url});
-  if(it!=catalog.end()&&when<=now&&now-when<600&&(selected!="vpn"||(!vpn_degraded(url)&&(!with_iperf||!auth.empty()||eng=="iperf3"))))rotate(catalog.begin(),it,it+1);
+  if(it!=catalog.end()&&when<=now&&now-when<600&&(selected!="vpn"||(!vpn_degraded(url)&&eng!="iperf3")))rotate(catalog.begin(),it,it+1);
  }
- if(selected=="vpn")stable_partition(catalog.begin(),catalog.end(),[](const TestEndpoint &v){return !vpn_degraded(v.second);});
+ if(selected=="vpn"){
+  // Soft failures reorder HTTPS peers, but must not promote untested TCP over HTTPS.
+  auto tcp=stable_partition(catalog.begin(),catalog.end(),[](const TestEndpoint &v){return v.first!="iperf3";});
+  stable_partition(catalog.begin(),tcp,[](const TestEndpoint &v){return !vpn_degraded(v.second);});
+  stable_partition(tcp,catalog.end(),[](const TestEndpoint &v){return !vpn_degraded(v.second);});
+ }
  return catalog;
 }
 static void remember_endpoint(const string &selected){
@@ -570,7 +577,7 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
   }else{
    for(;;){
     try{run(selected);if(automatic_selection){
-     if(selected!="vpn"||vpn_good_result()){
+     if(selected!="vpn"||(backend!="iperf3"&&vpn_good_result())){
       if(selected=="vpn")unlink(vpn_penalty_path(base).c_str());
       remember_endpoint(selected);
      }else {mark_vpn_degraded(base);unlink(preference_path(selected).c_str());}
