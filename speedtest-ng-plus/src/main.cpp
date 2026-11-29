@@ -203,7 +203,10 @@ static void measure_parallel(const string &url,bool upload){
  }
  multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(streams)));
  int launched=0,active=0,completed=0;
- curl_off_t next_payload=upload&&cooldown_key(base)=="59telecom"?4000000:upload_chunk_bytes;
+ const bool tune_vpn=upload&&mode=="vpn";
+ const curl_off_t initial_payload=upload&&cooldown_key(base)=="59telecom"?4000000:tune_vpn?8000000:upload_chunk_bytes;
+ curl_off_t next_payload=initial_payload, payload_ceiling=upload&&cooldown_key(base)=="59telecom"?4000000:upload_chunk_bytes;
+ if(upload)num(state,"upload_initial_chunk_bytes",initial_payload);
  curl_off_t reserved=0;
  auto can_launch=[&](){return upload?reserved+next_payload<=upload_budget:launched<max_chunks;};
  auto launch=[&](TransferSlot &s){
@@ -221,6 +224,7 @@ static void measure_parallel(const string &url,bool upload){
   }
   // Keep the established DIRECT upload path untouched; tune only new parallel paths.
   if(!upload)curl_easy_setopt(s.easy,CURLOPT_BUFFERSIZE,262144L);
+  s.transfer.start=Clock::now();
   multi_check(curl_multi_add_handle(pool.multi,s.easy));
   s.active=true;++active;++launched;
  };
@@ -244,6 +248,7 @@ static void measure_parallel(const string &url,bool upload){
      (result==CURLE_SEND_ERROR||result==CURLE_RECV_ERROR||result==CURLE_GOT_NOTHING);
     if(upload&&(code==413||early_close)&&s.payload>min_upload_chunk){
      const auto smaller=max(min_upload_chunk,s.payload/2);
+     payload_ceiling=min(payload_ceiling,smaller);
      if(smaller<next_payload){
       next_payload=smaller;
       cerr<<stamp()<<" ["<<mode<<"/upload] "<<base<<(code==413?": HTTP 413":": early connection close")<<"; reducing POST to "<<next_payload<<" bytes\n";
@@ -257,6 +262,13 @@ static void measure_parallel(const string &url,bool upload){
     if(upload&&bytes!=s.payload)throw runtime_error("Incomplete upload");
     if(!upload&&(bytes<1000000||(backend=="cloudflare"&&bytes!=50000000)))throw runtime_error("Incomplete download");
     phase_bytes+=bytes;++completed;
+    // Adapt only from a completed, acknowledged request. Do not infer
+    // upload capacity from download or increase past an observed 413 limit.
+    if(tune_vpn&&s.payload==next_payload){
+     const double duration=elapsed(s.transfer.start);
+     if(duration>2.5)next_payload=max(min_upload_chunk,next_payload/2);
+     else if(duration<0.8)next_payload=min(payload_ceiling,next_payload*2);
+    }
     break;
    }
   }

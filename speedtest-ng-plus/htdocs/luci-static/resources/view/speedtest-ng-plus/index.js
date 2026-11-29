@@ -72,7 +72,7 @@ return view.extend({
         const table=el('div',{'class':'table'});
         function historyView(){
             const header=el('div',{'class':'tr table-titles'},[tr('Time','Время'),tr('Mode','Режим'),tr('Down','Загрузка'),tr('Up','Отдача'),tr('Latency','Задержка'),tr('Exit IP','Внешний IP'),tr('Server','Сервер')].map(x=>el('div',{'class':'th'},x)));
-            const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms')+(typeof r.ping_ms==='number'?(r.latency_type==='tcp_loaded'?' · TCP':r.latency_type==='http_aux'?' · HTTP*':''):''),r.exit_ip||'—',r.server?(r.backend==='iperf3'?'iPerf3 · ':'')+r.server.replace(/^[a-z0-9]+:\/\//,'').replace(/\/backend\/?$/,''):'—'].map(x=>el('div',{'class':'td'},x))));
+            const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms')+(typeof r.ping_ms==='number'?(r.latency_type==='tcp_loaded'?' · TCP':r.latency_type==='http_aux'?' · HTTP*':r.latency_type==='tcp_connect'?' · TCP connect':''):''),r.exit_ip||'—',r.server?(r.backend==='iperf3'?'iPerf3 · ':'')+r.server.replace(/^[a-z0-9]+:\/\//,'').replace(/\/backend\/?$/,''):'—'].map(x=>el('div',{'class':'td'},x))));
             table.replaceChildren(header,...items);
         }
         function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked||retryAfter>0;stop.disabled=pending||(!busy&&!unknown);}
@@ -134,8 +134,8 @@ return view.extend({
             const tcp=r.backend==='iperf3';
             metrics.forEach(x=>{
                 let label=x.defaultLabel,value;
-                if(tcp&&x.k==='ping_ms')label=r.latency_type==='http_aux'?tr('HTTP latency (auxiliary)','HTTP-задержка (доп. сервер)'):tr('TCP RTT (under load)','TCP RTT (под нагрузкой)');
-                if(tcp&&x.k==='jitter_ms')label=r.jitter_type==='http_aux'?tr('HTTP jitter (auxiliary)','HTTP-джиттер (доп. сервер)'):tr('Jitter (unavailable)','Джиттер (недоступен)');
+                if(tcp&&x.k==='ping_ms')label=r.latency_type==='tcp_connect'?tr('TCP connection time','Время TCP-подключения'):r.latency_type==='http_aux'?tr('HTTP latency (auxiliary)','HTTP-задержка (доп. сервер)'):tr('TCP RTT (under load)','TCP RTT (под нагрузкой)');
+                if(tcp&&x.k==='jitter_ms')label=r.jitter_type==='tcp_connect'?tr('TCP connection jitter','Джиттер TCP-подключения'):r.jitter_type==='http_aux'?tr('HTTP jitter (auxiliary)','HTTP-джиттер (доп. сервер)'):tr('Jitter (unavailable)','Джиттер (недоступен)');
                 if(tcp&&x.k==='failed_probes'){label=tr('TCP retransmissions (download)','TCP-повторы (загрузка)');value=typeof r.download_retransmits==='number'?String(r.download_retransmits):'—';}
                 else if(x.k==='failed_probes')value=typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—';
                 else {

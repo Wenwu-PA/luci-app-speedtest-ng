@@ -63,6 +63,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
                 b=self.rfile.read(min(rem,65536))
                 if not b: break
                 rem-=len(b)
+            if getattr(self.server,'upload_response_delay',0):time.sleep(self.server.upload_response_delay)
             self.respond()
         finally:
             with self.server.upload_lock: self.server.active_uploads-=1
@@ -117,10 +118,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('compare')==0, state()
     records=json.loads(history.read_text()); assert len(records)==2
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
-    assert all(50000000<=r['download_bytes']<=800000000 and (r['download_bytes']%50000000==0 or r.get('download_window_limited')==1) and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert all(50000000<=r['download_bytes']<=800000000 and (r['download_bytes']%50000000==0 or r.get('download_window_limited')==1) and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%1000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
     assert [r['download_streams'] for r in records]==[4,1],records
     assert [r['upload_streams'] for r in records]==[4,4],records
+    assert [r['upload_initial_chunk_bytes'] for r in records]==[16000000,8000000],records
+    assert all(r['upload_bytes']<=r['upload_attempted_bytes']<=640000000 for r in records)
     assert direct.peak_downloads>=2 and vpn.peak_downloads==1
     assert direct.peak_uploads>=2 and vpn.peak_uploads>=2
     for r in records:
@@ -239,6 +242,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert abs(limited['download_mbit']-limited['download_bytes']*8/limited['download_seconds']/1e6)<1e-6
     vpn.slow_vpn=False
     print('PASS: timed VPN download counts actual partial HTTP bytes and proceeds to upload')
+    vpn.upload_response_delay=2.7
+    assert run('vpn','librespeed')==0,state()
+    tuned=state();assert tuned['upload_initial_chunk_bytes']==8000000 and tuned['upload_chunk_bytes']<8000000,tuned
+    assert abs(tuned['upload_mbit']-tuned['upload_bytes']*8/tuned['upload_seconds']/1e6)<1e-6,tuned
+    assert 0<tuned['upload_bytes']<=tuned['upload_attempted_bytes']<=640000000,tuned
+    vpn.upload_response_delay=0
+    print('PASS: VPN upload adapts to slow acknowledged POSTs without altering byte accounting')
     direct.slow=True
     p=subprocess.Popen(command('direct'),env=env)
     try:

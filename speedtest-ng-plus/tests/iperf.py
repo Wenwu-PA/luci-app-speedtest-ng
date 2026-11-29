@@ -71,12 +71,17 @@ class Socks(socketserver.BaseRequestHandler):
                             if not data:return
                             (peer if src is self.request else self.request).sendall(data)
                 return
-            self.server.targets.append((host,port))
             if self.server.reject_mts and host=='spbst.st.mtsws.net':
+                self.server.targets.append((host,port))
                 self.request.sendall(b'\x05\x05\x00\x01'+b'\x00'*6);return
             self.request.sendall(b'\x05\x00\x00\x01'+b'\x00'*6)
             direction=b''
-            while not direction.endswith(b'\n'): direction+=read(1)
+            try:
+                while not direction.endswith(b'\n'): direction+=read(1)
+            except EOFError:
+                if not direction:self.server.probes.append((host,port))
+                return
+            self.server.targets.append((host,port))
             self.server.directions.append(direction.strip().decode())
             if direction==b'upload\n' and self.server.reject_upload: return
             self.request.sendall(b'OK')
@@ -106,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
     threading.Thread(target=meta.serve_forever,daemon=True).start()
     with Server(('127.0.0.1',0),Socks) as relay:
         relay.metadata_port=meta.server_port
-        relay.targets=[];relay.directions=[];relay.reject_upload=False;relay.reject_mts=False
+        relay.targets=[];relay.directions=[];relay.probes=[];relay.reject_upload=False;relay.reject_mts=False
         threading.Thread(target=relay.serve_forever,daemon=True).start()
         env={**os.environ,'SSL_CERT_FILE':str(cert),'PATH':str(d)+os.pathsep+os.environ['PATH'],'SPEEDTEST_DIRECT_PORT':str(relay.server_address[1])}
         cmd=[BIN,'direct','iperf3',MTS,'17890',str(runtime),str(d/'history.json')]
@@ -117,13 +122,16 @@ with tempfile.TemporaryDirectory() as tmp:
         s=state();assert s['backend']=='iperf3' and s['server']==MTS and s['route_transport']=='direct_socks_tcp',s
         assert s['download_mbit']==200 and s['upload_mbit']==100,s
         assert s['exit_ip']=='198.51.100.10' and s['exit_ip_source']=='iperf_server',s
-        assert s['ping_ms']==8 and s['latency_type']=='tcp_loaded' and s['download_retransmits']==3 and s['jitter_type']=='http_aux' and s['probe_count']==4,s
+        assert s['tcp_loaded_rtt_ms']==8 and s['latency_type']=='tcp_connect' and s['ping_ms']>0 and s['download_retransmits']==3 and s['jitter_type']=='tcp_connect' and s['tcp_connect_probes']==3,s
+        end=time.monotonic()+1
+        while len(relay.probes)<3 and time.monotonic()<end:time.sleep(.01)
+        assert relay.probes==[('spbst.st.mtsws.net',3333)]*3,relay.probes
         assert relay.targets==[('spbst.st.mtsws.net',3333)]*2,relay.targets
         assert relay.directions==['download','upload'],relay.directions
         assert json.loads((d/'history.json').read_text())[-1]['server']==MTS
         env['FAKE_NO_META']='1';relay.targets.clear();relay.directions.clear()
         assert run()==0,state()
-        s=state();assert s['exit_ip_source']=='direct_https' and s['latency_type']=='http_aux' and s['ping_ms']>=0 and s['jitter_ms']>=0,s
+        s=state();assert s['exit_ip_source']=='direct_https' and s['latency_type']=='tcp_connect' and s['ping_ms']>=0 and s['jitter_ms']>=0,s
         del env['FAKE_NO_META']
         relay.reject_upload=True;relay.directions.clear()
         assert run()!=0 and state()['download_mbit']==200,state()

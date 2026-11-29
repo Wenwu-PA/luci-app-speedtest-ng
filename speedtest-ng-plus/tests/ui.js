@@ -66,7 +66,9 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  await btn('Start').attrs.click();state={...state,backend:'iperf3',live_mbit:210};await advance(1300);assert.equal(speed.textContent,'210.00');
  assert.ok(nodes.some(n=>n.tag==='strong'&&n.textContent==='210.00 Mbit/s'));
  assert.ok(nodes.some(n=>n.textContent==='TCP RTT (under load)'));
- active=false;state={...state,status:'done',stage:'done',upload_mbit:210};await advance(350);
+ active=false;state={...state,status:'done',stage:'done',upload_mbit:210,ping_ms:7.5,jitter_ms:0.8,latency_type:'tcp_connect',jitter_type:'tcp_connect'};await advance(350);
+ assert.ok(nodes.some(n=>n.textContent==='TCP connection time'));
+ assert.ok(nodes.some(n=>n.textContent==='TCP connection jitter'));
  await btn('Start').attrs.click();state.live_mbit=275;await advance(1600);assert.equal(speed.textContent,'275.00');
  await btn('Stop').attrs.click();await advance(800);assert.equal(speed.textContent,'0.00');
  retryAfter=120;await advance(2200);assert.ok(btn('Start').disabled);await btn('Start').attrs.click();assert.equal(starts,3);

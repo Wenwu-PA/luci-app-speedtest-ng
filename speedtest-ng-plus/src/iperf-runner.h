@@ -102,7 +102,7 @@ static void iperf_tcp_stats(json_object *end){
    if(us>0)rtts.push_back(us/1000);
   }
  }
- if(!rtts.empty()){num(state,"ping_ms",median(rtts));put(state,"latency_type","tcp_loaded");}
+ if(!rtts.empty()){num(state,"tcp_loaded_rtt_ms",median(rtts));num(state,"ping_ms",median(rtts));put(state,"latency_type","tcp_loaded");}
  const double retries=numeric(member(end,"sum_sent"),"retransmits");
  if(retries>=0)num(state,"download_retransmits",retries);
 }
@@ -159,11 +159,11 @@ static void iperf_phase(const string &host,const string &port,bool upload,bool s
    if(rate>=0){num(state,"live_mbit",rate/1e6);publish();}
    return;
   }
-  if(event=="server_output_json"){iperf_remote_ip(data);publish();return;}
+  if(event=="server_output_json"){iperf_remote_ip(data);if(!upload)iperf_tcp_stats(member(data,"end"));publish();return;}
   if(event=="error"){error=json_string(data,"error");if(error.empty())error="remote test error";return;}
   if(event=="end"||!streaming){
    auto *end=streaming?data:member(o,"end");
-   if(!streaming)iperf_remote_ip(member(o,"server_output_json"));
+   if(!streaming){auto *remote=member(o,"server_output_json");iperf_remote_ip(remote);if(!upload)iperf_tcp_stats(member(remote,"end"));}
    if(!upload)iperf_tcp_stats(end);
    auto *sum=member(end,"sum_received");
    const double n=numeric(sum,"bytes"),t=numeric(sum,"seconds");
@@ -202,8 +202,41 @@ static void iperf_phase(const string &host,const string &port,bool upload,bool s
  num(state,upload?"upload_seconds":"download_seconds",seconds);
  num(state,"live_mbit",rate);publish();
 }
+// After throughput testing, connect to the actual iPerf endpoint. SOCKS
+// connection establishment includes the remote TCP handshake and proxy setup;
+// it is not ICMP ping or TCP_INFO on the local relay.
+static void iperf_connect_latency(const string &address){
+ stage="metadata";put(state,"stage",stage);publish();
+ vector<double> samples;int failed=0,attempted=0;
+ for(int n=0;n<3;++n){
+  if(cancelled())throw runtime_error("Cancelled");
+  ++attempted;
+  unique_ptr<CURL,decltype(&curl_easy_cleanup)> c(curl_easy_init(),curl_easy_cleanup);
+  if(!c){++failed;break;}
+  auto *h=c.get();Transfer t;char detail[CURL_ERROR_SIZE]={};
+  configure_request(h,t,"http://"+address,0,false,detail);
+  curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"http");
+  curl_easy_setopt(h,CURLOPT_CONNECT_ONLY,1L);
+  curl_easy_setopt(h,CURLOPT_FRESH_CONNECT,1L);
+  curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT_MS,1200L);
+  curl_easy_setopt(h,CURLOPT_TIMEOUT_MS,1200L);
+  const auto begin=Clock::now();
+  const auto rc=curl_easy_perform(h);
+  if(cancelled())throw runtime_error("Cancelled");
+  if(rc==CURLE_OK)samples.push_back(elapsed(begin)*1000);
+  else {++failed;if(samples.empty()&&failed>=2)break;}
+ }
+ num(state,"tcp_connect_failed",failed);num(state,"tcp_connect_probes",attempted);
+ if(samples.size()>=2){
+  num(state,"ping_ms",median(samples));num(state,"jitter_ms",jitter(samples));
+  put(state,"latency_type","tcp_connect");put(state,"jitter_type","tcp_connect");
+  put(state,"latency_server",base);
+ }
+ publish();
+}
 // Auxiliary HTTPS metadata, never a bandwidth preflight.
 static void iperf_metadata(){
+ if(!json_string(state,"exit_ip").empty()&&json_string(state,"jitter_type")=="tcp_connect")return;
  const string saved_backend=backend,saved_base=base;
  backend="librespeed";base="https://speedtest.59telecom.ru/backend";
  put(state,"metadata_server",base);stage="metadata";put(state,"stage",stage);publish();
@@ -224,7 +257,7 @@ static void iperf_metadata(){
     if(family&&inet_ntop(family,addr,normalized,sizeof normalized)){put(state,"exit_ip",normalized);put(state,"exit_ip_source","direct_https");}
    }catch(const RateLimited &){throw;}catch(const exception &){if(cancelled())throw;}
   }
-  for(int n=0;n<4;++n){
+  for(int n=0;n<4&&json_string(state,"jitter_type")!="tcp_connect";++n){
    ++attempted;
    try{samples.push_back(request(bust(libre_url("empty")),false,0,false,1200).ms);}
    catch(const RateLimited &){++failed;throw;}
@@ -260,6 +293,7 @@ static string run_iperf(){
  iperf_phase(host,port,false,streaming,relay.get());
  iperf_phase(host,port,true,streaming,relay.get());
  relay.reset();
+ iperf_connect_latency(address);
  iperf_metadata();
  put(state,"stage","done");put(state,"status","done");publish();
  return json_string(state,"exit_ip");
