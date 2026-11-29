@@ -23,7 +23,7 @@ fi
 mkdir -p "$work/sdk"; tar --zstd -xf "$archive" -C "$work/sdk" --strip-components=1
 cd "$work/sdk"
 ./scripts/feeds update -a
-./scripts/feeds install -a
+./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle
 mkdir -p package/luci-app-speedtest-ng-plus
 cp -a "$source_dir"/{Makefile,src,root,htdocs} package/luci-app-speedtest-ng-plus/
 cat > .config <<'CONFIG'
@@ -35,7 +35,7 @@ CONFIG_SIGNED_PACKAGES=n
 CONFIG_PACKAGE_luci-app-speedtest-ng-plus=m
 CONFIG
 make defconfig
-make -j"${JOBS:-4}" package/compile V=s
+make -j"${JOBS:-4}" package/luci-app-speedtest-ng-plus/compile V=s
 mapfile -t files < <(find bin/packages -type f -name "luci-app-speedtest-ng-plus*.$format")
 [[ ${#files[@]} = 1 ]] || { echo "Expected one package, found ${#files[@]}"; exit 1; }
 cp "${files[0]}" "$out/"
