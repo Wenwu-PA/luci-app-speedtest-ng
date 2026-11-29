@@ -37,7 +37,7 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
 (async()=>{
  view.render(await view.load());
  const speed=nodes.find(n=>n.attrs.class==='st-vector-number'),btn=x=>nodes.find(n=>n.tag==='button'&&n.textContent===x);
- assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Poznan · INEA'));
+ assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='PPCOM'));
  const vector=new Function(source.slice(source.indexOf('function vector'),source.indexOf('return view.extend'))+';return vector;')();
  for(let row=0;row<6;row++)for(let v of [0,1,10,250,499,500,1000]){
   const parts=vector(v,500,row);assert.equal(parts.join('').length,60);
@@ -64,19 +64,19 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  await btn('Stop').attrs.click();await advance(800);assert.equal(speed.textContent,'0.00');
  retryAfter=120;await advance(2200);assert.ok(btn('Start').disabled);await btn('Start').attrs.click();assert.equal(starts,3);
  retryAfter=0;await advance(2200);assert.ok(!btn('Start').disabled);
- const preset=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='Poznan · INEA'));
+ const preset=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='PPCOM'));
  const url=nodes.find(n=>n.attrs.type==='url');
  preset.value='1';preset.change();await btn('Save').attrs.click();
- assert.equal(saved.join('|'),'librespeed|https://fast.kabi.tk|17890||');
+ assert.equal(saved.join('|'),'librespeed|https://speedtest.59telecom.ru/backend|17890||');
  const engine=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='LibreSpeed'));
  const port=nodes.find(n=>n.attrs.type==='number');
  const pass=nodes.find(n=>n.attrs.type==='password');
  assert.ok(engine&&port&&pass,'manual settings must remain visible with Forkop');
- assert.equal(engine.value,'librespeed');assert.equal(url.value,'https://fast.kabi.tk');
+ assert.equal(engine.value,'librespeed');assert.equal(url.value,'https://speedtest.59telecom.ru/backend');
  preset.value='custom';preset.change();url.value='';await btn('Save').attrs.click();
- assert.equal(saved[1],'https://fast.kabi.tk');
+ assert.equal(saved[1],'https://speedtest.59telecom.ru/backend');
  preset.value='auto';preset.change();await btn('Save').attrs.click();
  port.value='12345';await btn('Save').attrs.click();
- assert.equal(saved.join('|'),'auto|https://speed.cloudflare.com|12345||');
+ assert.equal(saved.join('|'),'auto|https://spd-rudp.hostkey.ru|12345||');
  console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
 })().catch(e=>{console.error(e);process.exitCode=1;});

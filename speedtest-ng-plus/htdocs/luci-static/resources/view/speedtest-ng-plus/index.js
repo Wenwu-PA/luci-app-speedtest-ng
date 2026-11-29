@@ -5,7 +5,8 @@
 'require uci';
 
 const helper = '/usr/share/speedtest-ng-plus/helper';
-const serverPresets = [{"name":"Cloudflare","engine":"cloudflare","url":"https://speed.cloudflare.com"},{"name":"Helsinki · KABI / Hetzner","engine":"librespeed","url":"https://fast.kabi.tk"},{"name":"Vilnius · Time4VPS","engine":"librespeed","url":"https://lt1.backend.librespeed.org"},{"name":"Poznan · INEA","engine":"librespeed","url":"https://speedtest.kamilszczepanski.com"},{"name":"Frankfurt · Clouvider","engine":"librespeed","url":"https://fra.speedtest.clouvider.net/backend"},{"name":"Amsterdam · Sharktech","engine":"librespeed","url":"https://amsspeed.sharktech.net/backend"},{"name":"Prague · CESNET","engine":"librespeed","url":"https://speedtest.cesnet.cz/backend"},{"name":"Prague · Turris","engine":"librespeed","url":"https://librespeed.turris.cz/backend"},{"name":"Helsinki · DHIG / Hetzner","engine":"librespeed","url":"https://finew.openspeed.org/backend437"},{"name":"Nuremberg · LibreSpeed","engine":"librespeed","url":"https://de4.backend.librespeed.org"}];
+const serverPresets = [{"name":"Москва · HOSTKEY","engine":"librespeed","url":"https://spd-rudp.hostkey.ru"},{"name":"59Telecom","engine":"librespeed","url":"https://speedtest.59telecom.ru/backend"},{"name":"PPCOM","engine":"librespeed","url":"https://test.ppcom.ru/backend"},{"name":"Intercon","engine":"librespeed","url":"https://speedtest.intercon.ru/backend"}];
+const retiredHosts = new Set(["speed.cloudflare.com","fast.kabi.tk","lt1.backend.librespeed.org","speedtest.kamilszczepanski.com","fra.speedtest.clouvider.net","amsspeed.sharktech.net","speedtest.cesnet.cz","librespeed.turris.cz","finew.openspeed.org","de4.backend.librespeed.org"]);
 const lang = ((document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('ru'));
 const tr = (en, ru) => lang ? ru : en;
 const call = (args) => fs.exec(helper, args).then(r => {
@@ -150,8 +151,12 @@ return view.extend({
         const historyBlock=el('section',{'class':'cbi-section'},[htitle,table,exportBtn]);
         const settings=el('section',{'class':'cbi-section','style':'display:none'},[]);
         const cfg=(k,d)=>uci.get('speedtest-ng-plus','main',k)||d;
-        const engine=el('select',{'class':'cbi-input-select'},[el('option',{'value':'auto'},tr('Automatic','Автоматически')),el('option',{'value':'cloudflare'},'Cloudflare'),el('option',{'value':'librespeed'},'LibreSpeed')]);engine.value=cfg('backend','auto');
-        const base=el('input',{'class':'cbi-input-text','type':'url','autocomplete':'off','value':cfg('base','https://speed.cloudflare.com')});
+        const engine=el('select',{'class':'cbi-input-select'},[el('option',{'value':'auto'},tr('Automatic','Автоматически')),el('option',{'value':'librespeed'},'LibreSpeed')]);engine.value=cfg('backend','auto');
+        let configuredBase=cfg('base',serverPresets[0].url);
+        const configuredHost=configuredBase.replace(/^https:\/\//,'').split('/')[0].toLowerCase();
+        if(engine.value==='cloudflare'||!engine.value||retiredHosts.has(configuredHost)){engine.value='auto';configuredBase=serverPresets[0].url;}
+        if(engine.value==='auto')configuredBase=serverPresets[0].url;
+        const base=el('input',{'class':'cbi-input-text','type':'url','autocomplete':'off','value':configuredBase});
         const preset=el('select',{'class':'cbi-input-select'},[
             el('option',{'value':'auto'},tr('Automatic','Автоматически')),
             ...serverPresets.map((s,i)=>el('option',{'value':String(i)},s.name)),
@@ -167,7 +172,7 @@ return view.extend({
             else if(preset.value!=='custom'){const s=serverPresets[Number(preset.value)];if(s){engine.value=s.engine;base.value=s.url;}}
             else if(engine.value!=='librespeed'){engine.value='librespeed';base.value='';}
         });
-        engine.addEventListener('change',()=>{base.value=engine.value==='librespeed'?'':'https://speed.cloudflare.com';syncPreset();});
+        engine.addEventListener('change',()=>{base.value=engine.value==='librespeed'?'':serverPresets[0].url;syncPreset();});
         base.addEventListener('input',syncPreset);
         const port=el('input',{'class':'cbi-input-text','type':'number','min':'1','max':'65535','value':cfg('proxy_port','17890')});
         const user=el('input',{'class':'cbi-input-text','autocomplete':'off','value':cfg('proxy_user','')});
