@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Deterministic offline test: real socat relay, controlled iPerf3 JSON client.
+import json
+import os
+import pathlib
+import socket
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+BIN = sys.argv[1]
+MTS = 'iperf3://spbst.st.mtsws.net:3333'
+ER = 'iperf3://st.spb.ertelecom.ru:5203'
+FAKE = r'''import json, os, socket, sys, time
+args=sys.argv[1:]
+if '--help' in args:
+    print('--json-stream');sys.exit(0)
+assert '-P' in args and args[args.index('-P')+1]=='4'
+assert '--json-stream' in args
+host=args[args.index('-c')+1];port=int(args[args.index('-p')+1])
+assert host=='127.0.0.1', 'test must use the relay'
+direction='download' if '-R' in args else 'upload'
+def emit(event,data): print(json.dumps({'event':event,'data':data}),flush=True)
+try:
+    with socket.create_connection((host,port),timeout=3) as s:
+        s.sendall(direction.encode()+b'\n')
+        if s.recv(2)!=b'OK': raise OSError('rejected test')
+except OSError as e:
+    emit('error',{'error':str(e)});sys.exit(1)
+emit('start',{})
+emit('interval',{'sum':{'bytes':5000000,'bits_per_second':40000000}})
+if os.getenv('FAKE_WAIT')=='1': time.sleep(15)
+emit('end',{'sum_received':{'bytes':50000000 if direction=='download' else 25000000,'seconds':2.0}})
+'''
+
+class Socks(socketserver.BaseRequestHandler):
+    def handle(self):
+        def read(n):
+            data=b''
+            while len(data)<n:
+                chunk=self.request.recv(n-len(data))
+                if not chunk: raise EOFError
+                data+=chunk
+            return data
+        try:
+            self.request.settimeout(5)
+            version,n=read(2);assert version==5
+            read(n);self.request.sendall(b'\x05\x00')
+            version,cmd,_,kind=read(4);assert version==5 and cmd==1 and kind==3
+            host=read(read(1)[0]).decode();port=int.from_bytes(read(2),'big')
+            self.server.targets.append((host,port))
+            if self.server.reject_mts and host=='spbst.st.mtsws.net':
+                self.request.sendall(b'\x05\x05\x00\x01'+b'\x00'*6);return
+            self.request.sendall(b'\x05\x00\x00\x01'+b'\x00'*6)
+            direction=b''
+            while not direction.endswith(b'\n'): direction+=read(1)
+            self.server.directions.append(direction.strip().decode())
+            if direction==b'upload\n' and self.server.reject_upload: return
+            self.request.sendall(b'OK')
+        except (OSError,EOFError): pass
+
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads=True
+    allow_reuse_address=True
+
+with tempfile.TemporaryDirectory() as tmp:
+    d=pathlib.Path(tmp);runtime=d/'run';runtime.mkdir()
+    fake=d/'iperf3';fake.write_text('#!'+sys.executable+'\n'+FAKE);fake.chmod(0o755)
+    with Server(('127.0.0.1',0),Socks) as relay:
+        relay.targets=[];relay.directions=[];relay.reject_upload=False;relay.reject_mts=False
+        threading.Thread(target=relay.serve_forever,daemon=True).start()
+        env={**os.environ,'PATH':str(d)+os.pathsep+os.environ['PATH'],'SPEEDTEST_DIRECT_PORT':str(relay.server_address[1])}
+        cmd=[BIN,'direct','iperf3',MTS,'17890',str(runtime),str(d/'history.json')]
+        auto=[BIN,'direct','auto-direct','https://speedtest.59telecom.ru/backend','17890',str(runtime),str(d/'history.json')]
+        def state(): return json.loads((runtime/'status.json').read_text())
+        def run(args=cmd): return subprocess.run(args,env=env,timeout=30).returncode
+        assert run()==0,state()
+        s=state();assert s['backend']=='iperf3' and s['server']==MTS and s['route_transport']=='direct_socks_tcp',s
+        assert s['download_mbit']==200 and s['upload_mbit']==100,s
+        assert 'exit_ip' not in s and 'ping_ms' not in s,s
+        assert relay.targets==[('spbst.st.mtsws.net',3333)]*2,relay.targets
+        assert relay.directions==['download','upload'],relay.directions
+        assert json.loads((d/'history.json').read_text())[-1]['server']==MTS
+        relay.reject_upload=True;relay.directions.clear()
+        assert run()!=0 and state()['download_mbit']==200,state()
+        assert relay.directions==['download','upload'],relay.directions
+        relay.reject_upload=False
+        # A busy/unreachable first server falls through only before data transfer.
+        relay.reject_mts=True;relay.targets.clear();relay.directions.clear()
+        assert run(auto)==0,state()
+        assert state()['server']==ER,state()
+        assert relay.targets==[('spbst.st.mtsws.net',3333),('st.spb.ertelecom.ru',5203),('st.spb.ertelecom.ru',5203)],relay.targets
+        relay.reject_mts=False;relay.targets.clear()
+        assert run(auto)==0,state()
+        assert state()['server']==ER and relay.targets==[('st.spb.ertelecom.ru',5203)]*2,state()
+        # Cancellation propagates to the client and temporary relay process group.
+        env['FAKE_WAIT']='1'
+        proc=subprocess.Popen(cmd,env=env)
+        try:
+            end=time.monotonic()+5
+            while time.monotonic()<end:
+                if state().get('status')=='running' and state().get('live_mbit',0)>0: break
+                time.sleep(.025)
+            else: raise AssertionError(state())
+            (runtime/'cancel').touch()
+            assert proc.wait(5)!=0 and state()['status']=='cancelled',state()
+        finally:
+            if proc.poll() is None: proc.kill();proc.wait()
+        (runtime/'cancel').unlink()
+        relay.shutdown()
+print('PASS: iPerf3 receiver results, real SOCKS TCP relay, terminal upload failure, automatic fallback and last-success, live progress and cancellation')

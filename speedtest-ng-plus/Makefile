@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 include $(TOPDIR)/rules.mk
 PKG_NAME:=luci-app-speedtest-ng-plus
-PKG_VERSION:=0.1.22
+PKG_VERSION:=0.1.23
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-only
 include $(INCLUDE_DIR)/package.mk
@@ -11,12 +11,12 @@ define Package/luci-app-speedtest-ng-plus
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=Speedtest by Wenwu (DIRECT / VPN)
-  DEPENDS:=+luci-base +libcurl +libjson-c +libstdcpp +flock +ca-bundle +ucode +ucode-mod-fs
+  DEPENDS:=+luci-base +libcurl +libjson-c +libstdcpp +flock +ca-bundle +ucode +ucode-mod-fs +iperf3 +socat
 endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	$(CP) ./src/main.cpp $(PKG_BUILD_DIR)/
+	$(CP) ./src/main.cpp ./src/iperf-runner.h $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile

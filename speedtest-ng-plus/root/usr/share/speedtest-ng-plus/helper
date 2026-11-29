@@ -12,15 +12,20 @@ load_endpoint() {
    backend=$(get backend); base=$(get base)
    host=${base#https://}; host=${host%%/*}
    host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+   if [ "${1:-direct}" = vpn ] && [ "$backend" = iperf3 ]; then backend=auto; fi
    if [ "${1:-direct}" != vpn ]; then
      case "$host" in www.librespeed.fi|speed.fs-it.systems|ams.speedtest.clouvider.net|speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
      [ "$backend" != cloudflare ] || backend=auto
    fi
-   if [ "$backend" = auto ]; then base=https://speedtest.59telecom.ru/backend; fi
+   if [ "$backend" = auto ]; then
+     base=https://speedtest.59telecom.ru/backend
+     if [ "${1:-direct}" = direct ]; then backend=auto-direct; fi
+   fi
    if [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
 }
 cooldown() {
    load_endpoint "${1:-direct}"
+   if [ "$backend" = auto-direct ] || [ "$backend" = iperf3 ]; then echo 0; return; fi
    address=$base
    host=${address#https://}
    host=${host%%/*}
@@ -100,8 +105,12 @@ case "${1:-}" in
    backend=$2; base=$3; port=$4; user=$5; password=$6
    if [ "$backend" = auto ]; then base=https://speedtest.59telecom.ru/backend; fi
    if [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
-   case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
-   case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
+   case "$backend" in auto|cloudflare|librespeed|iperf3) ;; *) err 'Invalid backend';; esac
+   if [ "$backend" = iperf3 ]; then
+     case "$base" in iperf3://spbst.st.mtsws.net:3333|iperf3://st.spb.ertelecom.ru:5203|iperf3://st.spb.ertelecom.ru:5204|iperf3://st.spb.ertelecom.ru:5206|iperf3://st.spb.ertelecom.ru:5209) ;; *) err 'Unknown iPerf3 endpoint';; esac
+   else
+     case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
+   fi
    case "$base" in *'?'*|*'#'*|*'@'*|*' '*) err 'Invalid endpoint';; esac
    case "$port" in ''|*[!0-9]*) err 'Invalid proxy port';; esac
    [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || err 'Invalid proxy port'
@@ -129,8 +138,13 @@ case "${1:-}" in
      port=27891; user=; password=
      export SPEEDTEST_DIRECT_PORT=27890
    fi
-   case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
-   case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
+   case "$backend" in auto|auto-direct|cloudflare|librespeed|iperf3) ;; *) err 'Invalid backend';; esac
+   if [ "$backend" = iperf3 ]; then
+     [ "$mode" = direct ] || err 'iPerf3 is DIRECT only'
+     case "$base" in iperf3://spbst.st.mtsws.net:3333|iperf3://st.spb.ertelecom.ru:5203|iperf3://st.spb.ertelecom.ru:5204|iperf3://st.spb.ertelecom.ru:5206|iperf3://st.spb.ertelecom.ru:5209) ;; *) err 'Unknown iPerf3 endpoint';; esac
+   else
+     case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
+   fi
    case "$port" in ''|*[!0-9]*) err 'Invalid proxy port';; esac
    [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || err 'Invalid proxy port'
    rm -f "$D/cancel"

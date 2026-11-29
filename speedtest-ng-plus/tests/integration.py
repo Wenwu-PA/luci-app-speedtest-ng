@@ -199,6 +199,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('direct','auto')==0,state()
     assert state()['server']=='https://st-mc.prits.ru/backend',state()
     direct.fail_download=False
+    (runtime/'last-success-direct').unlink(missing_ok=True)
     direct.rate_limit=True
     (runtime/'cooldown').write_text(str(int(time.time())+180))
     (runtime/'cooldown-auto').write_text(str(int(time.time())+180))
@@ -216,7 +217,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://speed.fs-it.systems/backend',state()
     (runtime/'cooldown-helsinki').unlink()
-    print('PASS: Russian DIRECT priority; VPN Helsinki priority and Frankfurt fallback; HTTP failure and 429 failover')
+    assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
+    assert state()['server']=='https://speed.fs-it.systems/backend',state()
+    print('PASS: Russian DIRECT priority; VPN Helsinki priority and Frankfurt fallback; last successful server; HTTP failure and 429 failover')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
     (runtime/'cooldown').unlink()

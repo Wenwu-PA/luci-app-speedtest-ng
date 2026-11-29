@@ -60,7 +60,7 @@ for feed in base packages luci; do
   done
   [[ "$ready" == true ]] || { echo "Unable to load required feed: $feed (both upstreams tried)" >&2; exit 1; }
 done
-./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode ucode-mod-fs libnl-tiny libucode rpcd-mod-ucode
+./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode ucode-mod-fs libnl-tiny libucode rpcd-mod-ucode iperf3 socat
 # A missing base feed can silently leave runtime dependencies unresolved.
 for dep in ucode libnl-tiny; do
   [[ -f package/feeds/base/$dep/Makefile ]] || { echo "Missing required base package: $dep" >&2; exit 1; }

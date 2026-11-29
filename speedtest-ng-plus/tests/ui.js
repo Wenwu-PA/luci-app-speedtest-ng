@@ -38,6 +38,8 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  view.render(await view.load());
  const speed=nodes.find(n=>n.attrs.class==='st-vector-number'),btn=x=>nodes.find(n=>n.tag==='button'&&n.textContent===x);
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='PPCOM'));
+ assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='МТС · Санкт-Петербург · DIRECT'));
+ assert.ok(nodes.some(n=>n.tag==='div'&&n.textContent==='Server'));
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Helsinki · Hetzner · VPN'));
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Prits · RU'));
  const vector=new Function(source.slice(source.indexOf('function vector'),source.indexOf('return view.extend'))+';return vector;')();
@@ -80,5 +82,7 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  preset.value='auto';preset.change();await btn('Save').attrs.click();
  port.value='12345';await btn('Save').attrs.click();
  assert.equal(saved.join('|'),'auto|https://speedtest.59telecom.ru/backend|12345||');
+ preset.value=String(preset.children.find(c=>c.textContent==='МТС · Санкт-Петербург · DIRECT').attrs.value);preset.change();await btn('Save').attrs.click();
+ assert.equal(saved.join('|'),'iperf3|iperf3://spbst.st.mtsws.net:3333|12345||');
  console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -5,7 +5,7 @@
 'require uci';
 
 const helper = '/usr/share/speedtest-ng-plus/helper';
-const serverPresets = [{"name":"59Telecom","engine":"librespeed","url":"https://speedtest.59telecom.ru/backend"},{"name":"Prits · RU","engine":"librespeed","url":"https://st-mc.prits.ru/backend"},{"name":"Galsnet · RU","engine":"librespeed","url":"https://speedtest.galsnet.ru/backend"},{"name":"PPCOM","engine":"librespeed","url":"https://test.ppcom.ru/backend"},{"name":"Intercon","engine":"librespeed","url":"https://speedtest.intercon.ru/backend"},{"name":"Москва · HOSTKEY","engine":"librespeed","url":"https://spd-rudp.hostkey.ru"},{"name":"Helsinki · Hetzner · VPN","engine":"librespeed","url":"https://www.librespeed.fi/backend"},{"name":"Frankfurt · FS IT · VPN","engine":"librespeed","url":"https://speed.fs-it.systems/backend"},{"name":"Amsterdam · Clouvider · VPN","engine":"librespeed","url":"https://ams.speedtest.clouvider.net/backend"},{"name":"Prague · CESNET · VPN","engine":"librespeed","url":"https://speedtest.cesnet.cz/backend"},{"name":"Amsterdam · Sharktech · VPN","engine":"librespeed","url":"https://amsspeed.sharktech.net/backend"},{"name":"Prague · Turris · VPN","engine":"librespeed","url":"https://librespeed.turris.cz/backend"},{"name":"Frankfurt · Clouvider · VPN","engine":"librespeed","url":"https://fra.speedtest.clouvider.net/backend"},{"name":"Cloudflare · VPN","engine":"cloudflare","url":"https://speed.cloudflare.com"}];
+const serverPresets = [{"name":"59Telecom","engine":"librespeed","url":"https://speedtest.59telecom.ru/backend"},{"name":"Prits · RU","engine":"librespeed","url":"https://st-mc.prits.ru/backend"},{"name":"Galsnet · RU","engine":"librespeed","url":"https://speedtest.galsnet.ru/backend"},{"name":"PPCOM","engine":"librespeed","url":"https://test.ppcom.ru/backend"},{"name":"Intercon","engine":"librespeed","url":"https://speedtest.intercon.ru/backend"},{"name":"Москва · HOSTKEY","engine":"librespeed","url":"https://spd-rudp.hostkey.ru"},{"name":"Helsinki · Hetzner · VPN","engine":"librespeed","url":"https://www.librespeed.fi/backend"},{"name":"Frankfurt · FS IT · VPN","engine":"librespeed","url":"https://speed.fs-it.systems/backend"},{"name":"Amsterdam · Clouvider · VPN","engine":"librespeed","url":"https://ams.speedtest.clouvider.net/backend"},{"name":"Prague · CESNET · VPN","engine":"librespeed","url":"https://speedtest.cesnet.cz/backend"},{"name":"Amsterdam · Sharktech · VPN","engine":"librespeed","url":"https://amsspeed.sharktech.net/backend"},{"name":"Prague · Turris · VPN","engine":"librespeed","url":"https://librespeed.turris.cz/backend"},{"name":"Frankfurt · Clouvider · VPN","engine":"librespeed","url":"https://fra.speedtest.clouvider.net/backend"},{"name":"Cloudflare · VPN","engine":"cloudflare","url":"https://speed.cloudflare.com"},{"name":"МТС · Санкт-Петербург · DIRECT","engine":"iperf3","url":"iperf3://spbst.st.mtsws.net:3333"},{"name":"ЭР-Телеком · Санкт-Петербург · 5203 · DIRECT","engine":"iperf3","url":"iperf3://st.spb.ertelecom.ru:5203"},{"name":"ЭР-Телеком · Санкт-Петербург · 5204 · DIRECT","engine":"iperf3","url":"iperf3://st.spb.ertelecom.ru:5204"},{"name":"ЭР-Телеком · Санкт-Петербург · 5206 · DIRECT","engine":"iperf3","url":"iperf3://st.spb.ertelecom.ru:5206"},{"name":"ЭР-Телеком · Санкт-Петербург · 5209 · DIRECT","engine":"iperf3","url":"iperf3://st.spb.ertelecom.ru:5209"}];
 
 const lang = ((document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('ru'));
 const tr = (en, ru) => lang ? ru : en;
@@ -71,8 +71,8 @@ return view.extend({
         }
         const table=el('div',{'class':'table'});
         function historyView(){
-            const header=el('div',{'class':'tr table-titles'},[tr('Time','Время'),tr('Mode','Режим'),tr('Down','Загрузка'),tr('Up','Отдача'),tr('Latency','Задержка'),tr('Exit IP','Внешний IP')].map(x=>el('div',{'class':'th'},x)));
-            const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms'),r.exit_ip||'—'].map(x=>el('div',{'class':'td'},x))));
+            const header=el('div',{'class':'tr table-titles'},[tr('Time','Время'),tr('Mode','Режим'),tr('Down','Загрузка'),tr('Up','Отдача'),tr('Latency','Задержка'),tr('Exit IP','Внешний IP'),tr('Server','Сервер')].map(x=>el('div',{'class':'th'},x)));
+            const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms'),r.exit_ip||'—',r.server?(r.backend==='iperf3'?'iPerf3 · ':'')+r.server.replace(/^[a-z0-9]+:\/\//,'').replace(/\/backend\/?$/,''):'—'].map(x=>el('div',{'class':'td'},x))));
             table.replaceChildren(header,...items);
         }
         function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked||retryAfter>0;stop.disabled=pending||(!busy&&!unknown);}
@@ -126,7 +126,7 @@ return view.extend({
             updateCooldown(s);
             updateGauge(r,wasBusy);
             text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(r.status==='error'?tr('Failed','Ошибка'):r.status==='cancelled'?tr('Cancelled','Отменено'):(stageNames[r.stage]||tr('Ready','Готов'))));
-            text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');
+            text(route,[r.backend==='iperf3'?'iPerf3':null,r.server,r.location,r.exit_ip,r.backend==='iperf3'?tr('Public IP and HTTP RTT unavailable','Внешний IP и HTTP-задержка недоступны'):null].filter(Boolean).join(' · ')||'—');
             metrics.forEach(x=>text(x.n,x.k==='failed_probes'?(typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—'):fmt(r[x.k],x.unit)));
             if(r.error||r.warning){text(error,r.error||r.warning);diagnostic(r.stage||'engine',r.error||r.warning);}
             else if(r.status==='running'||r.status==='done')text(error,'');
@@ -154,7 +154,7 @@ return view.extend({
         const historyBlock=el('section',{'class':'cbi-section'},[htitle,table,exportBtn]);
         const settings=el('section',{'class':'cbi-section','style':'display:none'},[]);
         const cfg=(k,d)=>uci.get('speedtest-ng-plus','main',k)||d;
-        const engine=el('select',{'class':'cbi-input-select'},[el('option',{'value':'auto'},tr('Automatic','Автоматически')),el('option',{'value':'cloudflare'},'Cloudflare'),el('option',{'value':'librespeed'},'LibreSpeed')]);engine.value=cfg('backend','auto');
+        const engine=el('select',{'class':'cbi-input-select'},[el('option',{'value':'auto'},tr('Automatic','Автоматически')),el('option',{'value':'cloudflare'},'Cloudflare'),el('option',{'value':'librespeed'},'LibreSpeed'),el('option',{'value':'iperf3'},'iPerf3 · DIRECT')]);engine.value=cfg('backend','auto');
         let configuredBase=cfg('base',serverPresets[0].url);
         if(!engine.value)engine.value='auto';
         if(engine.value==='auto')configuredBase=serverPresets[0].url;
@@ -174,7 +174,7 @@ return view.extend({
             else if(preset.value!=='custom'){const s=serverPresets[Number(preset.value)];if(s){engine.value=s.engine;base.value=s.url;}}
             else if(engine.value!=='librespeed'){engine.value='librespeed';base.value='';}
         });
-        engine.addEventListener('change',()=>{base.value=engine.value==='librespeed'?'':engine.value==='cloudflare'?'https://speed.cloudflare.com':serverPresets[0].url;syncPreset();});
+        engine.addEventListener('change',()=>{base.value=engine.value==='librespeed'?'':engine.value==='cloudflare'?'https://speed.cloudflare.com':engine.value==='iperf3'?serverPresets.find(s=>s.engine==='iperf3').url:serverPresets[0].url;syncPreset();});
         base.addEventListener('input',syncPreset);
         const port=el('input',{'class':'cbi-input-text','type':'number','min':'1','max':'65535','value':cfg('proxy_port','17890')});
         const user=el('input',{'class':'cbi-input-text','autocomplete':'off','value':cfg('proxy_user','')});
@@ -183,8 +183,8 @@ return view.extend({
         const settingsNotice=el('div',{'role':'status','style':'margin:10px 0'},'');
         const saveSettings=button(tr('Save','Сохранить'),async()=>{
             if(busy||pending||unknown){text(settingsNotice,tr('Stop the test first','Сначала останови тест'));return;}
-            const url=engine.value==='librespeed'?base.value.trim():engine.value==='cloudflare'?'https://speed.cloudflare.com':serverPresets[0].url;
-            if(!/^https:\/\/[^\s/?#@]+(?:\/[^\s?#@]*)?$/.test(url)||!port.checkValidity()){text(settingsNotice,tr('Enter a valid HTTPS backend and port','Укажи корректный HTTPS-адрес и порт'));return;}
+            const url=engine.value==='librespeed'||engine.value==='iperf3'?base.value.trim():engine.value==='cloudflare'?'https://speed.cloudflare.com':serverPresets[0].url;
+            if(!(engine.value==='iperf3'?serverPresets.some(s=>s.engine==='iperf3'&&s.url===url):/^https:\/\/[^\s/?#@]+(?:\/[^\s?#@]*)?$/.test(url))||!port.checkValidity()){text(settingsNotice,tr('Enter a valid HTTPS backend and port','Укажи корректный HTTPS-адрес и порт'));return;}
             pending=true;syncButtons();saveSettings.disabled=true;
             try{
                 await call(['settings',engine.value,url,port.value,user.value,pass.value]);
@@ -193,7 +193,7 @@ return view.extend({
             }catch(e){diagnostic('settings',e.message);text(settingsNotice,e.message);}
             finally{pending=false;saveSettings.disabled=false;syncButtons();}
         },true);
-        settings.append(field(tr('Test server','Сервер измерения'),preset),field(tr('Engine','Движок'),engine),field(tr('HTTPS endpoint / LibreSpeed backend URL','HTTPS-адрес / backend LibreSpeed'),base),field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass),saveSettings,settingsNotice);
+        settings.append(field(tr('Test server','Сервер измерения'),preset),field(tr('Engine','Движок'),engine),field(tr('HTTPS / iPerf3 endpoint','Адрес HTTPS / iPerf3'),base),field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass),saveSettings,settingsNotice);
         const logs=el('section',{'class':'cbi-section','style':'display:none'},[el('h3',{},tr('Error log','Журнал ошибок')),el('p',{},tr('Router errors (until reboot) and browser errors (this session).','Ошибки роутера до перезагрузки и ошибки текущей сессии браузера.')),button(tr('Refresh','Обновить'),loadLogs),logText]);
         const tabs=['test','history','settings','logs'].map((t,i)=>button([tr('Speed test','Тест скорости'),tr('History','История'),tr('Settings','Настройки'),tr('Errors','Ошибки')][i],()=>{currentTab=t;test.style.display=t==='test'?'':'none';settings.style.display=t==='settings'?'':'none';logs.style.display=t==='logs'?'':'none';historyBlock.style.display=t==='test'||t==='history'?'':'none';if(t==='logs')loadLogs();tabs.forEach((b,j)=>b.className='cbi-button '+(j===i?'cbi-button-action':'cbi-button-neutral'));historyView();},i===0));
         const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}.st-vector-stage{font-size:.8rem;opacity:.72;letter-spacing:.035em;margin:4px 0 10px}.st-vector-number{font-size:clamp(2.5rem,5vw,3.5rem);font-weight:650;line-height:1.05;letter-spacing:-.055em;font-variant-numeric:tabular-nums}.st-vector-unit{opacity:.65;font-size:.8rem;margin:8px 0 24px}.st-vector-box{container-type:inline-size;width:100%;max-width:440px;margin:0 auto;padding-bottom:12px}.st-vector-grid{font-family:monospace;font-size:clamp(5px,1vw,12px);font-size:clamp(5px,2.5cqw,12px);line-height:1;letter-spacing:0;width:60ch;margin:auto;white-space:pre;font-weight:600;text-align:left}.st-vector-row{height:1em;white-space:pre}.st-vector-tail,.st-vector-fill,.st-vector-warm{color:var(--primary-color,#729fcb)}.st-vector-tail{opacity:.48}.st-vector-warm{opacity:.83}.st-vector-head{color:inherit;font-weight:900;text-shadow:0 0 .45em currentColor}.st-vector-track{opacity:.15}.st-vector-scale{display:flex;justify-content:space-between;opacity:.65;font-size:.72rem;font-variant-numeric:tabular-nums;margin:10px auto 0;width:92%;border-top:1px solid var(--border-color,rgba(128,128,128,.22));padding-top:8px}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');

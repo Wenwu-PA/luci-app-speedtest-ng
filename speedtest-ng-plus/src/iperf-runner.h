@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Included after the HTTP engine's state and reporting helpers.
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <memory>
+
+static const vector<string> iperf_servers={"iperf3://spbst.st.mtsws.net:3333","iperf3://st.spb.ertelecom.ru:5203","iperf3://st.spb.ertelecom.ru:5204","iperf3://st.spb.ertelecom.ru:5206","iperf3://st.spb.ertelecom.ru:5209"};
+static bool known_iperf(const string &url){
+ return find(iperf_servers.begin(),iperf_servers.end(),url)!=iperf_servers.end();
+}
+struct IperfError : runtime_error {using runtime_error::runtime_error;};
+class TestProcess {
+ pid_t pid=-1; int fd=-1; bool finished=false; int status=0;
+ public:
+ explicit TestProcess(const vector<string>& args){
+  int p[2];if(pipe2(p,O_CLOEXEC)!=0)throw IperfError("iPerf3: cannot create process pipe");
+  vector<char*> av;for(const auto &s:args)av.push_back(const_cast<char*>(s.c_str()));av.push_back(nullptr);
+  const pid_t parent=getpid();
+  pid=fork();
+  if(pid==0){
+   close(p[0]);
+   if(setpgid(0,0)!=0||prctl(PR_SET_PDEATHSIG,SIGTERM)!=0||getppid()!=parent)_exit(126);
+   if(dup2(p[1],STDOUT_FILENO)<0||dup2(p[1],STDERR_FILENO)<0)_exit(126);
+   close(p[1]);close(9);
+   execvp(av[0],av.data());_exit(127);
+  }
+  close(p[1]);
+  if(pid<0){close(p[0]);throw IperfError("iPerf3: cannot start process");}
+  (void)setpgid(pid,pid);fd=p[0];
+  if(fcntl(fd,F_SETFL,O_NONBLOCK)<0){terminate();close(fd);fd=-1;throw IperfError("iPerf3: cannot configure process pipe");}
+ }
+ TestProcess(const TestProcess&)=delete;
+ TestProcess& operator=(const TestProcess&)=delete;
+ ~TestProcess(){terminate();if(fd>=0)close(fd);}
+ void terminate(){
+  if(pid<=0)return;
+  // Kill the relay's forked TCP handlers as well as the listener.
+  if(!finished){kill(-pid,SIGKILL);kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}finished=true;}
+  // If the listener already exited, remaining children may still own its pipe.
+  else if(fd>=0) {kill(-pid,SIGKILL);}
+ }
+ bool done(){
+  if(finished)return true;
+  const auto r=waitpid(pid,&status,WNOHANG);
+  if(r==pid){finished=true;return true;}
+  if(r<0&&errno!=EINTR)throw IperfError("iPerf3: waitpid failed");
+  return false;
+ }
+ bool ok()const{return finished&&WIFEXITED(status)&&WEXITSTATUS(status)==0;}
+ string read_output(){
+  string out;char buf[8192];
+  while(out.size()<262144){
+   const auto n=read(fd,buf,sizeof buf);
+   if(n>0){out.append(buf,static_cast<size_t>(n));continue;}
+   if(n<0&&errno==EINTR)continue;
+   if(n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK)throw IperfError("iPerf3: process pipe read failed");
+   break;
+  }
+  return out;
+ }
+ void wait_output(int ms){pollfd p{fd,POLLIN,0};(void)poll(&p,1,ms);}
+};
+static json_object *member(json_object *o,const char *k){
+ json_object *v=nullptr;return o&&json_object_object_get_ex(o,k,&v)?v:nullptr;
+}
+static double numeric(json_object *o,const char *k){
+ auto *v=member(o,k);if(!v||(!json_object_is_type(v,json_type_double)&&!json_object_is_type(v,json_type_int)))return -1;
+ const double n=json_object_get_double(v);return isfinite(n)?n:-1;
+}
+static string json_string(json_object *o,const char *k){
+ auto *v=member(o,k);return v&&json_object_is_type(v,json_type_string)?json_object_get_string(v):"";
+}
+static string iperf_help(){
+ TestProcess proc({"iperf3","--help"});string output;auto start=Clock::now();
+ while(!proc.done()){
+  if(cancelled())throw runtime_error("Cancelled");
+  output+=proc.read_output();if(output.size()>262144||elapsed(start)>3)throw IperfError("iPerf3: local executable not responding");
+  proc.wait_output(50);
+ }
+ output+=proc.read_output();
+ if(!proc.ok())throw IperfError("iPerf3: executable unavailable");
+ return output;
+}
+static string start_relay_port(TestProcess &relay){
+ string output;const auto start=Clock::now();const string marker="listening on AF=2 127.0.0.1:";
+ while(elapsed(start)<3){
+  if(cancelled())throw runtime_error("Cancelled");
+  output+=relay.read_output();
+  auto at=output.find(marker);
+  if(at!=string::npos){
+   at+=marker.size();auto end=output.find_first_not_of("0123456789",at);
+   if(end!=string::npos&&end>at){
+    string port=output.substr(at,end-at);
+    if(port.size()<=5&&stoi(port)>0&&stoi(port)<=65535)return port;
+   }
+  }
+  if(relay.done()||output.size()>65536)break;
+  relay.wait_output(50);
+ }
+ throw IperfError("iPerf3: DIRECT SOCKS TCP relay failed to start");
+}
+static void iperf_phase(const string &host,const string &port,bool upload,bool streaming,TestProcess *relay){
+ phase(upload?"upload":"download");
+ num(state,"target_seconds",measurement_seconds);
+ num(state,upload?"upload_streams":"download_streams",4);
+ vector<string> args={"iperf3","-c",host,"-p",port,"-P","4","-t","10","-i","1","--connect-timeout","3000","--forceflush",streaming?"--json-stream":"-J"};
+ if(!upload)args.push_back("-R");
+ TestProcess proc(args);
+ string output,error;double bytes=-1,seconds=-1;const auto started=Clock::now();
+ // Older iperf3 emits only final JSON; conservatively never restart a phase
+ // that may have transferred data. OpenWrt 24.10 ships streaming-capable 3.17+.
+ if(!streaming&&!upload)download_started=true;
+ auto consume=[&](const string &line){
+  unique_ptr<json_object,decltype(&json_object_put)> obj(json_tokener_parse(line.c_str()),json_object_put);
+  if(!obj){if(!line.empty())error=line.substr(0,512);return;}
+  auto *o=obj.get();
+  const auto event=json_string(o,"event");
+  auto *data=member(o,"data");
+  if(event=="start"){if(!upload)download_started=true;return;}
+  if(event=="interval"){
+   auto *sum=member(data,"sum");const double rate=numeric(sum,"bits_per_second");
+   if(!upload&&numeric(sum,"bytes")>0)download_started=true;
+   if(rate>=0){num(state,"live_mbit",rate/1e6);publish();}
+   return;
+  }
+  if(event=="error"){error=json_string(data,"error");if(error.empty())error="remote test error";return;}
+  if(event=="end"||!streaming){
+   auto *end=streaming?data:member(o,"end");
+   auto *sum=member(end,"sum_received");
+   const double n=numeric(sum,"bytes"),t=numeric(sum,"seconds");
+   if(n>0&&t>0){bytes=n;seconds=t;}
+   const auto msg=json_string(o,"error");if(!msg.empty())error=msg;
+  }
+ };
+ auto drain=[&](){
+  output+=proc.read_output();
+  if(output.size()>524288)throw IperfError("iPerf3: excessive output");
+  if(streaming){
+   size_t e;
+   while((e=output.find('\n'))!=string::npos){consume(output.substr(0,e));output.erase(0,e+1);}
+  }
+  if(relay){(void)relay->read_output();if(relay->done())throw IperfError("iPerf3: DIRECT relay closed");}
+ };
+ while(!proc.done()){
+  if(cancelled())throw runtime_error("Cancelled");
+  if(elapsed(started)>25)throw IperfError("iPerf3: transfer timed out");
+  drain();proc.wait_output(100);
+ }
+ drain();if(!output.empty())consume(output);
+ if(!proc.ok()||bytes<=0||seconds<=0)throw IperfError("iPerf3: "+(error.empty()?string("no valid receiver result"):error.substr(0,512)));
+ if(!upload)download_started=true;
+ const double rate=bytes*8/seconds/1e6;
+ if(!isfinite(rate)||rate<=0)throw IperfError("iPerf3: invalid receiver result");
+ num(state,upload?"upload_mbit":"download_mbit",rate);
+ num(state,upload?"upload_bytes":"download_bytes",bytes);
+ num(state,upload?"upload_seconds":"download_seconds",seconds);
+ num(state,"live_mbit",rate);publish();
+}
+static string run_iperf(){
+ download_started=false;mode="direct";
+ if(state)json_object_put(state);
+ state=json_object_new_object();put(state,"mode",mode);put(state,"backend","iperf3");put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");
+ put(state,"latency_type","unavailable");put(state,"route_transport",direct_proxy.empty()?"native_tcp":"direct_socks_tcp");phase("route");
+ if(!known_iperf(base))throw IperfError("iPerf3: unknown endpoint");
+ const string address=base.substr(9);const auto colon=address.rfind(':');
+ string host=address.substr(0,colon),port=address.substr(colon+1);
+ const bool streaming=iperf_help().find("--json-stream")!=string::npos;
+ unique_ptr<TestProcess> relay;
+ if(!direct_proxy.empty()){
+  // Forkop DIRECT uses an explicitly verified local SOCKS5 inbound. Never
+  // fall back to an unproxied TCP connection when this route is configured.
+  const string proxy_port=direct_proxy.substr(direct_proxy.rfind(':')+1);
+  relay=make_unique<TestProcess>(vector<string>{"socat","-d","-d","-b","65536","-T","20","TCP4-LISTEN:0,bind=127.0.0.1,fork,max-children=8,nodelay","SOCKS5-CONNECT:127.0.0.1:"+proxy_port+":"+host+":"+port+",connect-timeout=3,nodelay"});
+  port=start_relay_port(*relay);host="127.0.0.1";
+ }
+ iperf_phase(host,port,false,streaming,relay.get());
+ iperf_phase(host,port,true,streaming,relay.get());
+ put(state,"stage","done");put(state,"status","done");publish();
+ // iPerf3 does not provide the observed public client IP or end-to-end HTTP RTT.
+ return "";
+}
