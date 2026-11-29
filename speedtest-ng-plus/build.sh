@@ -10,8 +10,14 @@ esac
 [[ $(id -u) != 0 && $(uname -m) == x86_64 ]] || { echo 'Use an unprivileged x86_64 Linux user'; exit 1; }
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 out=${OUTPUT_DIR:-$source_dir/dist}; mkdir -p "$out"; out=$(realpath "$out")
-work=$(mktemp -d "${TMPDIR:-/tmp}/stng-sdk.XXXXXX"); trap 'rm -rf -- "$work"' EXIT
+work=$(mktemp -d "${TMPDIR:-/tmp}/stng-sdk.XXXXXX")
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/speedtest-ng-plus; mkdir -p "$cache"
+cache=$(realpath "$cache")
+log="$cache/build-$format-$(date -u +%Y%m%dT%H%M%S)-$.log"
+# Capture the full build, including dependency errors before the final make message.
+exec > >(tee "$log") 2>&1
+trap 'rc=$?; if (( rc == 0 )); then rm -rf -- "$work"; else printf "\nBuild failed (%s). Full log: %s\nSDK retained: %s/sdk\n" "$rc" "$log" "$work" >&2; fi' EXIT
+printf 'Build log: %s\n' "$log"
 name=openwrt-sdk-$version-mediatek-filogic_gcc-${gcc}_musl.Linux-x86_64.tar.zst
 archive=$cache/$name
 url=https://downloads.openwrt.org/releases/$version/targets/mediatek/filogic/$name
@@ -24,10 +30,11 @@ mkdir -p "$work/sdk"; tar --zstd -xf "$archive" -C "$work/sdk" --strip-component
 cd "$work/sdk"
 # Only these feeds are needed. Keep the SDK's branch/commit suffixes intact.
 # Use official GitHub mirrors (the OpenWrt git server can truncate clones).
-awk '$2=="packages" || $2=="luci"' feeds.conf.default | sed \
+awk '$2=="base" || $2=="packages" || $2=="luci"' feeds.conf.default | sed \
+  -e 's|https://git.openwrt.org/openwrt/openwrt.git|https://github.com/openwrt/openwrt.git|' \
   -e 's|https://git.openwrt.org/feed/packages.git|https://github.com/openwrt/packages.git|' \
   -e 's|https://git.openwrt.org/project/luci.git|https://github.com/openwrt/luci.git|' > feeds.conf
-for feed in packages luci; do
+for feed in base packages luci; do
   grep -qE "^[^[:space:]]+[[:space:]]+$feed[[:space:]]+" feeds.conf || { echo "Missing SDK feed definition: $feed" >&2; exit 1; }
   spec=$(awk -v name="$feed" '$2==name {print $3;exit}' feeds.conf)
   ready=false
@@ -47,7 +54,11 @@ for feed in packages luci; do
   done
   [[ "$ready" == true ]] || { echo "Unable to load required feed: $feed" >&2; exit 1; }
 done
-./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode ucode-mod-fs
+./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode ucode-mod-fs libnl-tiny libucode rpcd-mod-ucode
+# A missing base feed can silently leave runtime dependencies unresolved.
+for dep in ucode libnl-tiny; do
+  [[ -f package/feeds/base/$dep/Makefile ]] || { echo "Missing required base package: $dep" >&2; exit 1; }
+done
 [[ -f feeds/luci/modules/luci-base/Makefile ]] || { echo "LuCI base missing" >&2; exit 1; }
 mkdir -p package/luci-app-speedtest-ng-plus
 cp -a "$source_dir"/{Makefile,src,root,htdocs} package/luci-app-speedtest-ng-plus/
@@ -60,7 +71,7 @@ CONFIG_SIGNED_PACKAGES=n
 CONFIG_PACKAGE_luci-app-speedtest-ng-plus=m
 CONFIG
 make defconfig
-make -j"${JOBS:-4}" package/luci-app-speedtest-ng-plus/compile V=s
+make -j"${JOBS:-4}" package/luci-app-speedtest-ng-plus/compile V=s BUILD_LOG=1
 mapfile -t files < <(find bin/packages -type f -name "luci-app-speedtest-ng-plus*.$format")
 [[ ${#files[@]} = 1 ]] || { echo "Expected one package, found ${#files[@]}"; exit 1; }
 cp "${files[0]}" "$out/"

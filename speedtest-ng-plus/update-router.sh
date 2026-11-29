@@ -7,7 +7,7 @@ version=$(sed -n 's/^PKG_VERSION:=//p' Makefile)
 release=$(sed -n 's/^PKG_RELEASE:=//p' Makefile)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$release" =~ ^[0-9]+$ ]] || { echo "Invalid package version" >&2; exit 1; }
 expected="$version-r$release"
-export JOBS=8
+export JOBS=${JOBS:-8}
 # A clean temporary output avoids accidentally installing stale artifacts.
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
