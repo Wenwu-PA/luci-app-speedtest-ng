@@ -54,7 +54,9 @@ case "${1:-}" in
  status)
    busy=false
    (flock -n 9) 9>"$D/lock" || busy=true
-   printf '{"busy":%s,"retry_after":%s,"state":' "$busy" "$(cooldown)"
+   integrated=false
+   [ ! -f /etc/config/forkop ] || integrated=true
+   printf '{"busy":%s,"retry_after":%s,"forkop":%s,"state":' "$busy" "$(cooldown)" "$integrated"
    if [ -s "$D/status.json" ]; then
      if [ "$busy" = false ] && grep -q '"status":"running"' "$D/status.json"; then
        printf '{"status":"error","error":"Engine exited unexpectedly"}'
@@ -78,6 +80,8 @@ case "${1:-}" in
    exec 9>"$D/lock"
    flock -n 9 || err 'A test is already running'
    backend=$2; base=$3; port=$4; user=$5; password=$6
+   if [ "$backend" = auto ] || [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
+   if [ -f /etc/config/forkop ]; then port=27891; user=; password=; fi
    case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
    case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
    case "$base" in *'?'*|*'#'*|*'@'*|*' '*) err 'Invalid endpoint';; esac
@@ -101,6 +105,7 @@ case "${1:-}" in
    left=$(cooldown)
    [ "$left" -eq 0 ] || err "HTTP 429: server rate limit; retry after $left seconds"
    backend=$(get backend); base=$(get base); port=$(get proxy_port)
+   if [ "$backend" = auto ] || [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
    user=$(get proxy_user); password=$(get proxy_password)
    if [ -f /etc/config/forkop ]; then
      /usr/share/speedtest-ng-plus/check-routes || err 'Forkop local routes not ready. Run setup-forkop once.'

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fsNode = require('node:fs');
 const source = fsNode.readFileSync(__dirname+'/../htdocs/luci-static/resources/view/speedtest-ng-plus/index.js','utf8');
-const nodes=[];let now=0,seq=0,active=false,fail=false,starts=0,retryAfter=0;
+const nodes=[];let now=0,seq=0,active=false,fail=false,starts=0,retryAfter=0,saved=null;
 let state={mode:'vpn',status:'done',stage:'done',download_mbit:347.42,upload_mbit:162.9,live_mbit:162.9};
 const timers=new Map(), frames=new Map();
 function later(fn,delay){const id=++seq;timers.set(id,{fn,at:now+delay});return id;}
@@ -19,15 +19,16 @@ async function advance(ms){
   await Promise.resolve();
  }
 }
-function E(tag,attrs,children){const n={tag,attrs,children:Array.isArray(children)?children:[],textContent:typeof children==='string'?children:'',style:{},isConnected:true,className:attrs.class||'',disabled:false,value:attrs.value||'',append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},addEventListener(){},checkValidity(){return true}};nodes.push(n);return n;}
+function E(tag,attrs,children){const n={tag,attrs,children:Array.isArray(children)?children:[],textContent:typeof children==='string'?children:'',style:{},isConnected:true,className:attrs.class||'',disabled:false,value:attrs.value||'',append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},addEventListener(name,fn){this[name]=fn;},checkValidity(){return true}};nodes.push(n);return n;}
 const rpc={exec:async(_,args)=>{
  let value;
  switch(args[0]){
- case 'status':if(fail)throw Error('XHR timeout');value={busy:active,state,retry_after:retryAfter};break;
+ case 'status':if(fail)throw Error('XHR timeout');value={busy:active,state,retry_after:retryAfter,forkop:true};break;
  case 'history':value=[{mode:'vpn',download_mbit:347.42,upload_mbit:162.9}];break;
  case 'start':starts++;active=true;state={mode:args[1],status:'running',stage:'download',live_mbit:0};value={ok:true};break;
  case 'stop':active=false;state={...state,status:'cancelled'};value={ok:true};break;
  case 'logs':value={log:''};break;
+ case 'settings':saved=args.slice(1);retryAfter=0;value={ok:true};break;
  default:throw Error(args[0]);
  }
  return {code:0,stdout:JSON.stringify(value)};
@@ -63,5 +64,13 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  await btn('Stop').attrs.click();await advance(800);assert.equal(speed.textContent,'0.00');
  retryAfter=120;await advance(2200);assert.ok(btn('Start').disabled);await btn('Start').attrs.click();assert.equal(starts,3);
  retryAfter=0;await advance(2200);assert.ok(!btn('Start').disabled);
+ const preset=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='Poznan · INEA'));
+ const url=nodes.find(n=>n.attrs.type==='url');
+ preset.value='1';preset.change();await btn('Save').attrs.click();
+ assert.equal(saved.join('|'),'librespeed|https://fast.kabi.tk|27891||');
+ preset.value='custom';preset.change();url.value='';await btn('Save').attrs.click();
+ assert.equal(saved[1],'https://fast.kabi.tk');
+ preset.value='auto';preset.change();await btn('Save').attrs.click();
+ assert.equal(saved.join('|'),'auto|https://speed.cloudflare.com|27891||');
  console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
 })().catch(e=>{console.error(e);process.exitCode=1;});
