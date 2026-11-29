@@ -28,6 +28,8 @@ jobs:
         run: |
           g++ -std=c++17 -Os -Wall -Wextra -Werror src/main.cpp -lcurl -ljson-c -o /tmp/speedtest-ng-plus
           /tmp/speedtest-ng-plus --selftest
+          g++ -std=c++17 -Wall -Wextra -Werror tests/vpn-adaptive.cpp -o /tmp/vpn-adaptive-test
+          /tmp/vpn-adaptive-test
           python3 tests/integration.py /tmp/speedtest-ng-plus
           python3 tests/iperf.py /tmp/speedtest-ng-plus
           node --check htdocs/luci-static/resources/view/speedtest-ng-plus/index.js

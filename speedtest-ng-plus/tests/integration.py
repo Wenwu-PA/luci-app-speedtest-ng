@@ -99,6 +99,17 @@ class Socks(socketserver.BaseRequestHandler):
             elif kind==4: read(16)
             else: raise ValueError('bad address type')
             read(2)
+            if getattr(self.server,'stall_upload_connects',0):
+                status=json.loads(self.server.status_path.read_text())
+                if status.get('stage')=='upload':
+                    with self.server.stall_lock:
+                        stall=self.server.stall_upload_connects>0
+                        if stall:
+                            self.server.stall_upload_connects-=1
+                            self.server.downloads_at_stall=self.server.endpoint.download_requests
+                    if stall:
+                        time.sleep(9)
+                        return
             with socket.create_connection(('127.0.0.1',getattr(self.server,'targets',{}).get(host,self.server.target))) as peer:
                 self.request.sendall(b'\x05\x00\x00\x01'+b'\x00'*6)
                 while True:
@@ -129,10 +140,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(50000000<=r['download_bytes']<=800000000 and (r['download_bytes']%50000000==0 or r.get('download_window_limited')==1) and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%1000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
     assert [r['download_streams'] for r in records]==[4,6],records
-    assert [r['upload_streams'] for r in records]==[4,3],records
-    assert [r['upload_initial_chunk_bytes'] for r in records]==[16000000,8000000],records
+    assert [r['upload_streams'] for r in records]==[4,4],records
+    assert [r['upload_initial_chunk_bytes'] for r in records]==[16000000,4000000],records
     assert all(r['upload_bytes']<=r['upload_attempted_bytes']<=640000000 for r in records)
     assert direct.peak_downloads>=2 and vpn.peak_downloads>=2
+    assert 2<=records[1]['download_peak_streams']<=6 and 1<=records[1]['upload_peak_streams']<=4,records
     assert direct.peak_uploads>=2 and vpn.peak_uploads>=2
     for r in records:
         for phase in ('download','upload'):
@@ -258,13 +270,13 @@ with tempfile.TemporaryDirectory() as tmp:
     before=vpn.download_requests
     assert run('vpn','librespeed')==0,state()
     limited=state();assert limited['download_window_limited']==1 and 0<limited['download_bytes']<100000000 and 9.8<=limited['download_seconds']<=11.5 and limited['upload_mbit']>0,limited
-    assert 2<=vpn.download_requests-before<=6
+    assert 1<=vpn.download_requests-before<=8
     assert abs(limited['download_mbit']-limited['download_bytes']*8/limited['download_seconds']/1e6)<1e-6
     vpn.slow_vpn=False
     print('PASS: timed VPN download counts actual partial HTTP bytes and proceeds to upload')
     vpn.upload_response_delay=2.7
     assert run('vpn','librespeed')==0,state()
-    tuned=state();assert tuned['upload_initial_chunk_bytes']==8000000 and tuned['upload_chunk_bytes']<8000000,tuned
+    tuned=state();assert tuned['upload_initial_chunk_bytes']==4000000 and tuned['upload_chunk_bytes']<4000000,tuned
     assert abs(tuned['upload_mbit']-tuned['upload_bytes']*8/tuned['upload_seconds']/1e6)<1e-6,tuned
     assert 0<tuned['upload_bytes']<=tuned['upload_attempted_bytes']<=640000000,tuned
     vpn.upload_response_delay=0
@@ -273,8 +285,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('vpn','librespeed')==0,state()
     recovered=state();assert recovered['upload_stream_errors']>=1 and recovered['upload_mbit']>0,recovered
     assert recovered['upload_bytes']<recovered['upload_attempted_bytes']<=640000000,recovered
+    assert recovered['upload_stream_reductions']>=1,recovered
     assert abs(recovered['upload_mbit']-recovered['upload_bytes']*8/recovered['upload_seconds']/1e6)<1e-6,recovered
     print('PASS: one failed VPN upload stream does not invalidate acknowledged parallel requests')
+    socks.status_path=runtime/'status.json';socks.stall_lock=threading.Lock();socks.endpoint=vpn
+    socks.stall_upload_connects=2
+    assert run('vpn','librespeed')==0,state()
+    recovered=state();assert socks.stall_upload_connects==0 and recovered['upload_stream_errors']>=2 and recovered['upload_stream_reductions']>=1,recovered
+    assert recovered['upload_mbit']>0 and recovered['upload_bytes']<=recovered['upload_attempted_bytes']<=640000000,recovered
+    assert recovered['upload_seconds']<=23 and vpn.download_requests==socks.downloads_at_stall,recovered
+    print('PASS: two initial VPN SOCKS connect timeouts recover within the same upload phase')
     direct.slow=True
     p=subprocess.Popen(command('direct'),env=env)
     try:

@@ -3,6 +3,7 @@
 #include <json-c/json.h>
 #include <algorithm>
 #include <array>
+#include "vpn-adaptive.h"
 #include <map>
 #include <memory>
 #include <cstdint>
@@ -34,7 +35,7 @@ static Clock::time_point last, phase_start;
 static curl_off_t phase_bytes=0;
 static constexpr double measurement_seconds=10.0;
 static constexpr int download_chunks=16, upload_chunks=40, upload_streams=4;
-static constexpr int direct_download_streams=4, vpn_download_streams=6, vpn_upload_streams=3;
+static constexpr int direct_download_streams=4, vpn_download_streams=6, vpn_upload_streams=4;
 // VPN-only design adapted from Ketok4321/speedtest (GPL-3.0).
 static map<string,array<string,4>> vpn_catalog_urls;
 static constexpr curl_off_t upload_chunk_bytes=16000000, min_upload_chunk=1000000, upload_budget=640000000;
@@ -179,7 +180,7 @@ static string exit_ip(){string ip;
 
 // Concurrent HTTP/1.1 transfers in one event loop (no additional worker threads).
 struct TransferSlot {
- CURL *easy=nullptr; Transfer transfer; char error[CURL_ERROR_SIZE]={}; bool active=false; curl_off_t payload=0;
+ CURL *easy=nullptr; Transfer transfer; char error[CURL_ERROR_SIZE]={}; bool active=false; curl_off_t payload=0; double retry_after=0;
 };
 struct TransferPool {
  CURLM *multi=curl_multi_init();
@@ -209,15 +210,24 @@ static void measure_parallel(const string &url,bool upload){
  }
  multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(streams)));
  int launched=0,active=0,completed=0,transport_errors=0;
+ VpnAdaptive adaptive(streams);
+ double last_new_launch=-1.0, launch_until=measurement_seconds;
+ const double upload_hard_deadline=22.0;
  string last_transport_error;
  const bool tune_vpn=upload&&mode=="vpn";
- const curl_off_t initial_payload=upload&&cooldown_key(base)=="59telecom"?4000000:tune_vpn?8000000:upload_chunk_bytes;
+ const curl_off_t initial_payload=upload&&cooldown_key(base)=="59telecom"?4000000:tune_vpn?4000000:upload_chunk_bytes;
  curl_off_t next_payload=initial_payload, payload_ceiling=upload&&cooldown_key(base)=="59telecom"?4000000:upload_chunk_bytes;
  if(upload)num(state,"upload_initial_chunk_bytes",initial_payload);
  curl_off_t reserved=0;
- auto can_launch=[&](){return upload?reserved+next_payload<=upload_budget:launched<max_chunks;};
+ auto can_launch=[&](){return upload?reserved+next_payload<=upload_budget&&(!vpn||launched<upload_chunks*2):launched<max_chunks;};
+ auto stream_failure=[&](){
+  if(!vpn)return;
+  const double now=elapsed(phase_start);adaptive.failure(now);
+  if(upload&&completed==0){next_payload=max(min_upload_chunk,next_payload/2);launch_until=18.0;}
+ };
  auto launch=[&](TransferSlot &s){
-  if(!s.easy)s.easy=curl_easy_init();
+  const bool new_slot=!s.easy;
+  if(new_slot)s.easy=curl_easy_init();
   if(!s.easy)throw runtime_error("Transfer init failed");
   s.payload=upload?next_payload:0;
   reserved+=s.payload;
@@ -225,8 +235,9 @@ static void measure_parallel(const string &url,bool upload){
   memset(s.error,0,sizeof s.error);
   configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),s.payload,true,s.error);
   curl_easy_setopt(s.easy,CURLOPT_NOPROGRESS,1L);
-  if(vpn)curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,6000L);
-  if(timed_download){const long ms=max(1L,static_cast<long>(ceil((measurement_seconds-elapsed(phase_start))*1000)));curl_easy_setopt(s.easy,CURLOPT_TIMEOUT_MS,ms);curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,min(6000L,ms));}
+  if(vpn)curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,8000L);
+  if(tune_vpn){const long ms=max(1L,static_cast<long>((upload_hard_deadline-elapsed(phase_start))*1000));curl_easy_setopt(s.easy,CURLOPT_TIMEOUT_MS,min(12000L,ms));curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,min(8000L,ms));}
+  if(timed_download){const long ms=max(1L,static_cast<long>(ceil((measurement_seconds-elapsed(phase_start))*1000)));curl_easy_setopt(s.easy,CURLOPT_TIMEOUT_MS,ms);curl_easy_setopt(s.easy,CURLOPT_CONNECTTIMEOUT_MS,min(8000L,ms));}
   if(upload){
    curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
    curl_easy_setopt(s.easy,CURLOPT_EXPECT_100_TIMEOUT_MS,250L);
@@ -236,17 +247,21 @@ static void measure_parallel(const string &url,bool upload){
   s.transfer.start=Clock::now();
   multi_check(curl_multi_add_handle(pool.multi,s.easy));
   s.active=true;++active;++launched;
+  if(vpn){if(new_slot)last_new_launch=elapsed(phase_start);adaptive.launched(active);}
  };
  auto fill=[&](){
-  if(elapsed(phase_start)>=measurement_seconds)return;
+  if(elapsed(phase_start)>=launch_until)return;
   for(size_t i=0;i<pool.slots.size();++i){
-   if(vpn&&elapsed(phase_start)<0.3*static_cast<double>(i))break;
-   if(!pool.slots[i].active&&can_launch())launch(pool.slots[i]);
+   auto &slot=pool.slots[i];
+   if(vpn&&active>=adaptive.limit)break;
+   if(slot.active||!can_launch())continue;
+   if(vpn&&(elapsed(phase_start)<slot.retry_after||(!slot.easy&&elapsed(phase_start)-last_new_launch<0.3)))continue;
+   launch(slot);
   }
  };
  fill();
  last=Clock::now();
- while(active>0||(vpn&&can_launch()&&elapsed(phase_start)<measurement_seconds)){
+ while(active>0||(vpn&&can_launch()&&elapsed(phase_start)<launch_until)){
   if(cancelled())throw runtime_error("Cancelled");
   if(active==0){fill();if(active==0){usleep(20000);continue;}}
   if(cancelled())throw runtime_error("Cancelled");
@@ -272,6 +287,11 @@ static void measure_parallel(const string &url,bool upload){
       cerr<<stamp()<<" ["<<mode<<"/upload] "<<base<<(code==413?": HTTP 413":": early connection close")<<"; reducing POST to "<<next_payload<<" bytes\n";
      }
      // Rejected bytes never count as successful throughput. Keep this phase and its clock.
+     if(vpn){
+      s.retry_after=elapsed(phase_start)+0.25;
+      if(early_close){++transport_errors;last_transport_error=stage+": "+curl_error(result,s.error);stream_failure();}
+      else adaptive.failure(elapsed(phase_start));
+     }
      break;
     }
     if(upload&&code==413)throw runtime_error("upload HTTP 413 at minimum POST size");
@@ -290,7 +310,9 @@ static void measure_parallel(const string &url,bool upload){
      ++transport_errors;
      last_transport_error=stage+": "+curl_error(result,s.error);
      cerr<<stamp()<<" ["<<mode<<"/"<<stage<<"] stream failed: "<<last_transport_error<<'\n';
-     if(upload&&result==CURLE_OPERATION_TIMEDOUT)next_payload=max(min_upload_chunk,next_payload/2);
+     s.retry_after=elapsed(phase_start)+0.25;
+     stream_failure();
+     if(upload&&result==CURLE_OPERATION_TIMEDOUT&&completed>0)next_payload=max(min_upload_chunk,next_payload/2);
      // An interrupted POST is never credited, nor is an aborted GET
      // except at the deliberately configured download deadline above.
      break;
@@ -300,6 +322,7 @@ static void measure_parallel(const string &url,bool upload){
     if(upload&&bytes!=s.payload)throw runtime_error("Incomplete upload");
     if(!upload&&(bytes<1000000||(backend=="cloudflare"&&bytes!=50000000)))throw runtime_error("Incomplete download");
     phase_bytes+=bytes;++completed;
+    if(tune_vpn)launch_until=measurement_seconds;
     // Adapt only from a completed, acknowledged request. Do not infer
     // upload capacity from download or increase past an observed 413 limit.
     if(tune_vpn&&s.payload==next_payload){
@@ -313,6 +336,11 @@ static void measure_parallel(const string &url,bool upload){
   if(cancelled())throw runtime_error("Cancelled");
   // Start new requests only before the target time; finish in-flight POSTs
   // so final throughput excludes unacknowledged or incomplete request bodies.
+  if(vpn){
+   curl_off_t observed=phase_bytes;
+   for(auto &slot:pool.slots)if(slot.active){curl_off_t bytes=0;long code=0;curl_easy_getinfo(slot.easy,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);curl_easy_getinfo(slot.easy,CURLINFO_RESPONSE_CODE,&code);if(upload||(code>=200&&code<300))observed+=bytes;}
+   adaptive.observe(elapsed(phase_start),observed,completed,upload,active);
+  }
   fill();
   if(elapsed(last)>=0.15||active==0){
    curl_off_t total=phase_bytes;
@@ -321,7 +349,15 @@ static void measure_parallel(const string &url,bool upload){
   }
   if(active>0){int ready=0;multi_check(curl_multi_poll(pool.multi,nullptr,0,100,&ready));}
  }
- if(vpn)num(state,upload?"upload_stream_errors":"download_stream_errors",transport_errors);
+ if(vpn){
+  const string prefix=upload?"upload":"download";
+  num(state,(prefix+"_stream_errors").c_str(),transport_errors);
+  num(state,(prefix+"_peak_streams").c_str(),adaptive.peak);
+  num(state,(prefix+"_stream_increases").c_str(),adaptive.increases);
+  num(state,(prefix+"_stream_reductions").c_str(),adaptive.reductions);
+  num(state,(prefix+"_final_stream_limit").c_str(),adaptive.limit);
+  if(upload&&elapsed(phase_start)>measurement_seconds&&transport_errors>0)num(state,"upload_recovery_seconds",elapsed(phase_start)-measurement_seconds);
+ }
  if(completed==0&&(!timed_download||phase_bytes<=0)){
   if(!last_transport_error.empty())throw runtime_error(last_transport_error);
   throw runtime_error(upload?"No completed uploads":"Incomplete download");
