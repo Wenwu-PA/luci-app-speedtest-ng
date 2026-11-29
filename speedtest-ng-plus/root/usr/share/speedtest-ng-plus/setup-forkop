@@ -1,0 +1,54 @@
+#!/bin/sh
+# Run once as root over SSH. No changes during measurements.
+set -eu
+umask 077
+[ "$(uci -q get forkop.main)" = section ] || { echo 'Forkop section main not found' >&2; exit 1; }
+[ "$(uci -q get forkop.main.action)" = connection ] || { echo 'Forkop main is not a connection section' >&2; exit 1; }
+[ -z "$(uci changes forkop)" ] || { echo 'Apply pending Forkop changes first' >&2; exit 1; }
+check=/usr/share/speedtest-ng-plus/check-routes
+if "$check"; then echo 'NG+ routes already configured'; exit 0; fi
+for sec in ngplus_direct ngplus_vpn; do
+ if uci -q get "forkop.$sec" >/dev/null; then
+   [ "$(uci -q get forkop.$sec)" = server ] && [ "$(uci -q get forkop.$sec.label)" = "NGPlus-$( [ "$sec" = ngplus_direct ] && echo DIRECT || echo VPN )" ] || { echo 'Conflicting UCI section; refusing to overwrite' >&2; exit 1; }
+ fi
+done
+for spec in 'ngplus_direct 27890' 'ngplus_vpn 27891'; do
+ set -- $spec
+ if netstat -lnt 2>/dev/null | awk -v p=":$2" '$4 ~ (p "$") {found=1} END {exit !found}'; then
+   [ "$(uci -q get forkop.$1.listen_port || :)" = "$2" ] || { echo "Port $2 occupied" >&2; exit 1; }
+ fi
+done
+backup=$(mktemp /tmp/ngplus-forkop.XXXXXX)
+cp /etc/config/forkop "$backup"
+rollback() { uci -q revert forkop || :; cp "$backup" /etc/config/forkop; /etc/init.d/forkop restart >/dev/null 2>&1 || :; echo 'Forkop configuration restored after setup failure' >&2; rm -f "$backup"; }
+trap 'rollback' EXIT
+uci -q delete forkop.ngplus_direct || :
+uci -q delete forkop.ngplus_vpn || :
+uci batch <<'UCI'
+set forkop.ngplus_direct=server
+set forkop.ngplus_direct.enabled=1
+set forkop.ngplus_direct.label=NGPlus-DIRECT
+set forkop.ngplus_direct.protocol=mixed
+set forkop.ngplus_direct.listen=127.0.0.1
+set forkop.ngplus_direct.listen_port=27890
+set forkop.ngplus_direct.mixed_auth_enabled=0
+set forkop.ngplus_direct.open_firewall=0
+set forkop.ngplus_direct.routing_mode=direct
+set forkop.ngplus_vpn=server
+set forkop.ngplus_vpn.enabled=1
+set forkop.ngplus_vpn.label=NGPlus-VPN
+set forkop.ngplus_vpn.protocol=mixed
+set forkop.ngplus_vpn.listen=127.0.0.1
+set forkop.ngplus_vpn.listen_port=27891
+set forkop.ngplus_vpn.mixed_auth_enabled=0
+set forkop.ngplus_vpn.open_firewall=0
+set forkop.ngplus_vpn.routing_mode=section
+set forkop.ngplus_vpn.routing_section=main
+commit forkop
+UCI
+/etc/init.d/forkop restart
+n=0
+until "$check"; do n=$((n+1)); [ "$n" -lt 30 ] || exit 1; sleep 1; done
+trap - EXIT
+rm -f "$backup"
+echo 'NG+ DIRECT/VPN configured'

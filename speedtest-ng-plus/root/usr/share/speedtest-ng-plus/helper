@@ -33,7 +33,7 @@ case "${1:-}" in
    exec 9>"$D/lock"
    flock -n 9 || err 'A test is already running'
    backend=$2; base=$3; port=$4; user=$5; password=$6
-   case "$backend" in cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
+   case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
    case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
    case "$base" in *'?'*|*'#'*|*'@'*|*' '*) err 'Invalid endpoint';; esac
    case "$port" in ''|*[!0-9]*) err 'Invalid proxy port';; esac
@@ -50,19 +50,17 @@ case "${1:-}" in
    ;;
  start)
    mode=${2:-}
-   case "$mode" in direct|vpn|compare) ;; *) err 'Invalid mode';; esac
+   case "$mode" in direct|vpn) ;; *) err 'Invalid mode';; esac
    exec 9>"$D/lock"
    flock -n 9 || err 'A test is already running'
-   # Do not silently measure a transparently proxied router as DIRECT.
-   if [ "$mode" != vpn ]; then
-     if [ -f /etc/config/forkop ]; then
-       excluded=$(uci -q get forkop.settings.routing_excluded_ips || :)
-       case " $excluded " in *' @system '*) ;; *) err 'Exclude System from Forkop routing before a DIRECT test';; esac
-     fi
-   fi
    backend=$(get backend); base=$(get base); port=$(get proxy_port)
    user=$(get proxy_user); password=$(get proxy_password)
-   case "$backend" in cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
+   if [ -f /etc/config/forkop ]; then
+     /usr/share/speedtest-ng-plus/check-routes || err 'Forkop local routes not ready. Run setup-forkop once.'
+     port=27891; user=; password=
+     export SPEEDTEST_DIRECT_PORT=27890
+   fi
+   case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
    case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
    case "$port" in ''|*[!0-9]*) err 'Invalid proxy port';; esac
    [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || err 'Invalid proxy port'

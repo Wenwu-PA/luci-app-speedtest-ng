@@ -23,7 +23,7 @@ fi
 mkdir -p "$work/sdk"; tar --zstd -xf "$archive" -C "$work/sdk" --strip-components=1
 cd "$work/sdk"
 ./scripts/feeds update -a
-./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle
+./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode
 mkdir -p package/luci-app-speedtest-ng-plus
 cp -a "$source_dir"/{Makefile,src,root,htdocs} package/luci-app-speedtest-ng-plus/
 cat > .config <<'CONFIG'

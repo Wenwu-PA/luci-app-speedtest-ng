@@ -21,7 +21,7 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential flex bison gawk gcc-multilib g++-multilib gettext libncurses-dev libssl-dev python3-setuptools rsync unzip zlib1g-dev file wget curl zstd libcurl4-openssl-dev libjson-c-dev
+          sudo apt-get install -y build-essential flex bison gawk gcc-multilib g++-multilib gettext libncurses-dev libssl-dev python3-setuptools swig rsync unzip zlib1g-dev file wget curl zstd libcurl4-openssl-dev libjson-c-dev
       - name: Host engine tests
         working-directory: speedtest-ng-plus
         run: |
@@ -30,6 +30,9 @@ jobs:
           python3 tests/integration.py /tmp/speedtest-ng-plus
           node --check htdocs/luci-static/resources/view/speedtest-ng-plus/index.js
           sh -n root/usr/share/speedtest-ng-plus/helper
+          sh -n root/usr/share/speedtest-ng-plus/setup-forkop
+          sh -n root/usr/share/speedtest-ng-plus/check-routes
+          bash -n build.sh update-router.sh
       - name: Build package
         run: bash speedtest-ng-plus/build.sh '${{ matrix.format }}'
       - uses: actions/upload-artifact@v4

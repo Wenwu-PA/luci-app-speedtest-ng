@@ -87,6 +87,17 @@ with tempfile.TemporaryDirectory() as tmp:
     socks.target=direct.server_port
     assert run('compare')==0 and 'Same exit IP' in state()['warning']
     print('PASS: same-IP warning')
+    direct_socks=Relay(('127.0.0.1',0),Socks);direct_socks.target=direct.server_port;start(direct_socks)
+    socks.target=vpn.server_port
+    env['SPEEDTEST_DIRECT_PORT']=str(direct_socks.server_address[1])
+    assert run('direct')==0 and state()['exit_ip']=='198.51.100.10'
+    assert run('vpn')==0 and state()['exit_ip']=='203.0.113.20'
+    print('PASS: explicit DIRECT and VPN local SOCKS routes')
+    direct_socks.shutdown();direct_socks.server_close()
+    assert run('direct')!=0 and state()['status']=='error'
+    print('PASS: unavailable DIRECT proxy fails closed')
+    del env['SPEEDTEST_DIRECT_PORT']
+
     with socket.socket() as unavailable:
         unavailable.bind(('127.0.0.1',0)); unavailable_port=unavailable.getsockname()[1]
         assert run('vpn',port=unavailable_port)!=0 and state()['status']=='error'

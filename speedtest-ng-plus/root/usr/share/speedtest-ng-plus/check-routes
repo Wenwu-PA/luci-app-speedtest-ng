@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+f=$(uci -q get forkop.settings.config_path || :)
+[ -n "$f" ] || f=/etc/sing-box/config.json
+[ -s "$f" ] && pidof sing-box >/dev/null || exit 1
+STNG_CONFIG="$f" ucode -e '
+let fs=require("fs");
+let c=json(fs.readfile(getenv("STNG_CONFIG")));
+for (let spec in [{tag:"NGPlus-DIRECT",port:27890,out:"direct-out"},{tag:"NGPlus-VPN",port:27891,out:"main"}]) {
+ let i=filter(c.inbounds||[], x=>x.tag==spec.tag && x.type=="mixed" && x.listen=="127.0.0.1" && x.listen_port==spec.port && !length(x.users||[]));
+ let r=filter(c.route?.rules||[], x=>(x.inbound==spec.tag || (type(x.inbound)=="array" && index(x.inbound,spec.tag)>=0)) && x.action=="route");
+ if(length(i)!=1 || length(r)!=1 || r[0].outbound!=spec.out) exit(1);
+}
+' >/dev/null
+for port in 27890 27891; do
+ netstat -lnt 2>/dev/null | awk -v a="127.0.0.1:$port" '$4==a {found=1} END {exit !found}' || exit 1
+done

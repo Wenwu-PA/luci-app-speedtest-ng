@@ -1,5 +1,5 @@
 config settings 'main'
-	option backend 'cloudflare'
+	option backend 'auto'
 	option base 'https://speed.cloudflare.com'
 	option proxy_port '17890'
 	option proxy_user ''
