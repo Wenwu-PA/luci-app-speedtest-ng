@@ -22,12 +22,20 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ssl.SSLError): pass
         else: self.respond()
     def do_POST(self):
-        rem=int(self.headers['Content-Length'])
-        while rem:
-            b=self.rfile.read(min(rem,65536))
-            if not b: break
-            rem-=len(b)
-        self.respond()
+        with self.server.upload_lock:
+            self.server.active_uploads+=1
+            self.server.peak_uploads=max(self.server.peak_uploads,self.server.active_uploads)
+        try:
+            rem=int(self.headers['Content-Length'])
+            # Make overlapping requests observable, without changing their bytes.
+            time.sleep(.03)
+            while rem:
+                b=self.rfile.read(min(rem,65536))
+                if not b: break
+                rem-=len(b)
+            self.respond()
+        finally:
+            with self.server.upload_lock: self.server.active_uploads-=1
 class QuietHTTP(http.server.ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], (ssl.SSLError, BrokenPipeError, ConnectionResetError)): return
@@ -68,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
-        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
+        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
     direct=endpoint('198.51.100.10'); vpn=endpoint('203.0.113.20'); socks=Relay(('127.0.0.1',0),Socks);socks.target=vpn.server_port;start(socks)
     runtime=d/'run';runtime.mkdir(); history=d/'history.json'; env={**os.environ,'SSL_CERT_FILE':str(cert)}
     def command(mode,engine='cloudflare',port=None):return [BIN,mode,engine,f'https://localhost:{direct.server_port}',str(port or socks.server_address[1]),str(runtime),str(history)]
@@ -80,7 +88,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
     assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
-    print('PASS: DIRECT/VPN comparison via distinct TLS routes, correct payload counts and 10-second target')
+    assert all(r['upload_streams']==4 for r in records)
+    assert direct.peak_uploads>=2 and vpn.peak_uploads>=2
+    print('PASS: real overlapping upload requests on both routes; four-stream metadata')
     print('Peak host RSS for comparison:',(d/'rss').read_text().strip(),'KiB')
     assert run('vpn','librespeed')==0 and state()['exit_ip']=='203.0.113.20'
     print('PASS: LibreSpeed JSON exit IP and transfers')

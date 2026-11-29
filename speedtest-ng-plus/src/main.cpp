@@ -2,6 +2,7 @@
 #include <curl/curl.h>
 #include <json-c/json.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -25,7 +26,8 @@ static string stage;
 static Clock::time_point last, phase_start;
 static curl_off_t phase_bytes=0;
 static constexpr double measurement_seconds=10.0;
-static constexpr int download_chunks=16, upload_chunks=40;
+static constexpr int download_chunks=16, upload_chunks=40, upload_streams=4;
+static constexpr curl_off_t upload_chunk_bytes=16000000;
 static double elapsed(Clock::time_point t){return chrono::duration<double>(Clock::now()-t).count();}
 static void put(json_object *o,const char *k,const string &v){json_object_object_add(o,k,json_object_new_string(v.c_str()));}
 static void num(json_object *o,const char *k,double v){json_object_object_add(o,k,json_object_new_double(v));}
@@ -39,15 +41,20 @@ static size_t write_cb(char *p,size_t s,size_t n,void *u){auto *t=static_cast<Tr
 static size_t read_cb(char *p,size_t s,size_t n,void *u){auto *t=static_cast<Transfer*>(u);size_t z=static_cast<size_t>(min<curl_off_t>(s*n,t->remaining));memset(p,'x',z);t->remaining-=z;return z;}
 static int progress(void *u,curl_off_t,curl_off_t down,curl_off_t,curl_off_t up){auto *t=static_cast<Transfer*>(u);if(cancelled())return 1;if(t->measure&&elapsed(last)>=0.15){double sec=elapsed(phase_start);num(state,"live_mbit",sec>0?double(phase_bytes+(t->upload?up:down))*8/sec/1e6:0);try{publish();}catch(...){return 1;}last=Clock::now();}return 0;}
 struct Response {string body; double ms=0, mbit=0; curl_off_t bytes=0;};
-static Response request(const string &url,bool capture=false,curl_off_t upload=0,bool measure=false){
- if(cancelled())throw runtime_error("Cancelled");
- if(!connection)throw runtime_error("curl init failed");
- curl_easy_reset(connection); Transfer t;t.capture=capture;t.measure=measure;t.upload=upload>0;t.remaining=upload;
- auto h=connection;char detail[CURL_ERROR_SIZE]={};curl_easy_setopt(h,CURLOPT_ERRORBUFFER,detail);curl_easy_setopt(h,CURLOPT_URL,url.c_str());curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"https");curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,measure?8L:4L);curl_easy_setopt(h,CURLOPT_TIMEOUT,measure?40L:6L);curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);curl_easy_setopt(h,CURLOPT_LOW_SPEED_LIMIT,1L);curl_easy_setopt(h,CURLOPT_LOW_SPEED_TIME,10L);curl_easy_setopt(h,CURLOPT_SSL_VERIFYPEER,1L);curl_easy_setopt(h,CURLOPT_SSL_VERIFYHOST,2L);curl_easy_setopt(h,CURLOPT_USERAGENT,"Speedtest-NG-Plus/0.1");curl_easy_setopt(h,CURLOPT_HTTP_VERSION,CURL_HTTP_VERSION_1_1);curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,write_cb);curl_easy_setopt(h,CURLOPT_WRITEDATA,&t);curl_easy_setopt(h,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(h,CURLOPT_XFERINFOFUNCTION,progress);curl_easy_setopt(h,CURLOPT_XFERINFODATA,&t);curl_easy_setopt(h,CURLOPT_BUFFERSIZE,65536L);
+static string curl_error(CURLcode rc,const char *detail){return string(curl_easy_strerror(rc))+" (curl "+to_string(static_cast<int>(rc))+")"+(detail[0]?string(": ")+detail:"");}
+static void configure_request(CURL *h,Transfer &t,const string &url,curl_off_t upload,bool measure,char *detail){
+ curl_easy_reset(h);
+ curl_easy_setopt(h,CURLOPT_ERRORBUFFER,detail);curl_easy_setopt(h,CURLOPT_URL,url.c_str());curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"https");curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,measure?8L:4L);curl_easy_setopt(h,CURLOPT_TIMEOUT,measure?40L:6L);curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);curl_easy_setopt(h,CURLOPT_LOW_SPEED_LIMIT,1L);curl_easy_setopt(h,CURLOPT_LOW_SPEED_TIME,10L);curl_easy_setopt(h,CURLOPT_SSL_VERIFYPEER,1L);curl_easy_setopt(h,CURLOPT_SSL_VERIFYHOST,2L);curl_easy_setopt(h,CURLOPT_USERAGENT,"Speedtest-NG-Plus/0.1");curl_easy_setopt(h,CURLOPT_HTTP_VERSION,CURL_HTTP_VERSION_1_1);curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,write_cb);curl_easy_setopt(h,CURLOPT_WRITEDATA,&t);curl_easy_setopt(h,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(h,CURLOPT_XFERINFOFUNCTION,progress);curl_easy_setopt(h,CURLOPT_XFERINFODATA,&t);curl_easy_setopt(h,CURLOPT_BUFFERSIZE,65536L);curl_easy_setopt(h,CURLOPT_UPLOAD_BUFFERSIZE,65536L);
  if(const char *ca=getenv("SSL_CERT_FILE"))curl_easy_setopt(h,CURLOPT_CAINFO,ca);
  if(mode=="vpn"||!direct_proxy.empty()){curl_easy_setopt(h,CURLOPT_PROXY,(mode=="vpn"?proxy:direct_proxy).c_str());curl_easy_setopt(h,CURLOPT_PROXYTYPE,CURLPROXY_SOCKS5_HOSTNAME);curl_easy_setopt(h,CURLOPT_NOPROXY,"");if(mode=="vpn"&&!auth.empty())curl_easy_setopt(h,CURLOPT_PROXYUSERPWD,auth.c_str());}else{curl_easy_setopt(h,CURLOPT_PROXY,"");curl_easy_setopt(h,CURLOPT_NOPROXY,"*");}
  if(upload){curl_easy_setopt(h,CURLOPT_POST,1L);curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE_LARGE,upload);curl_easy_setopt(h,CURLOPT_READFUNCTION,read_cb);curl_easy_setopt(h,CURLOPT_READDATA,&t);}
- t.start=Clock::now();last=t.start; CURLcode rc=curl_easy_perform(h);if(rc!=CURLE_OK)throw runtime_error(cancelled()?"Cancelled":string(stage)+": "+curl_easy_strerror(rc)+" (curl "+to_string(static_cast<int>(rc))+")"+(detail[0]?string(": ")+detail:""));long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);if(code<200||code>=300)throw runtime_error("HTTP "+to_string(code));double seconds=0,ttfb=0;curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&seconds);curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&ttfb);curl_off_t bytes=0;curl_easy_getinfo(h,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);if(upload&&bytes!=upload)throw runtime_error("Incomplete upload");Response r;r.body=move(t.body);r.ms=ttfb*1000;r.bytes=bytes;r.mbit=seconds>0?double(bytes)*8/seconds/1e6:0;return r;
+}
+static Response request(const string &url,bool capture=false,curl_off_t upload=0,bool measure=false){
+ if(cancelled())throw runtime_error("Cancelled");
+ if(!connection)throw runtime_error("curl init failed");
+ Transfer t;t.capture=capture;t.measure=measure;t.upload=upload>0;t.remaining=upload;
+ auto h=connection;char detail[CURL_ERROR_SIZE]={};configure_request(h,t,url,upload,measure,detail);
+ t.start=Clock::now();last=t.start; CURLcode rc=curl_easy_perform(h);if(rc!=CURLE_OK)throw runtime_error(cancelled()?"Cancelled":string(stage)+": "+curl_error(rc,detail));long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);if(code<200||code>=300)throw runtime_error("HTTP "+to_string(code));double seconds=0,ttfb=0;curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&seconds);curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&ttfb);curl_off_t bytes=0;curl_easy_getinfo(h,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);if(upload&&bytes!=upload)throw runtime_error("Incomplete upload");Response r;r.body=move(t.body);r.ms=ttfb*1000;r.bytes=bytes;r.mbit=seconds>0?double(bytes)*8/seconds/1e6:0;return r;
 }
 static string bust(const string &u){return u+(u.find('?')==string::npos?"?":"&")+"r="+to_string(Clock::now().time_since_epoch().count());}
 static string value_line(const string &s,const string &key){size_t p=0;while(p<s.size()){auto e=s.find('\n',p);if(e==string::npos)e=s.size();if(s.compare(p,key.size(),key)==0)return s.substr(p+key.size(),e-p-key.size());p=e+1;}return "";}
@@ -82,13 +89,85 @@ static void measure_phase(const string &name,const string &url,curl_off_t upload
  num(state,upload?"upload_seconds":"download_seconds",elapsed(phase_start));
  num(state,"live_mbit",rate);publish();
 }
+// Four independent HTTP/1.1 uploads in one event loop.
+struct UploadSlot {
+ CURL *easy=nullptr; Transfer transfer; char error[CURL_ERROR_SIZE]={}; bool active=false;
+};
+struct UploadPool {
+ CURLM *multi=curl_multi_init();
+ curl_slist *headers=nullptr;
+ array<UploadSlot,upload_streams> slots{};
+ ~UploadPool(){
+  for(auto &s:slots)if(s.easy){if(s.active&&multi)curl_multi_remove_handle(multi,s.easy);curl_easy_cleanup(s.easy);}
+  if(multi)curl_multi_cleanup(multi);
+  curl_slist_free_all(headers);
+ }
+};
+static void multi_check(CURLMcode rc){if(rc!=CURLM_OK)throw runtime_error(string("Upload event loop: ")+curl_multi_strerror(rc));}
+static void measure_upload(const string &url){
+ phase("upload");
+ num(state,"target_seconds",measurement_seconds);
+ num(state,"upload_streams",upload_streams);
+ UploadPool pool;
+ if(!pool.multi)throw runtime_error("Upload multi init failed");
+ pool.headers=curl_slist_append(nullptr,"Expect:");
+ if(!pool.headers)throw runtime_error("Upload header allocation failed");
+ multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(upload_streams)));
+ int launched=0,active=0,completed=0;
+ auto launch=[&](UploadSlot &s){
+  if(!s.easy)s.easy=curl_easy_init();
+  if(!s.easy)throw runtime_error("Upload init failed");
+  s.transfer=Transfer{};s.transfer.upload=true;s.transfer.remaining=upload_chunk_bytes;
+  memset(s.error,0,sizeof s.error);
+  configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),upload_chunk_bytes,true,s.error);
+  curl_easy_setopt(s.easy,CURLOPT_NOPROGRESS,1L);
+  curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
+  multi_check(curl_multi_add_handle(pool.multi,s.easy));
+  s.active=true;++active;++launched;
+ };
+ for(auto &s:pool.slots)launch(s);
+ last=Clock::now();
+ while(active>0){
+  if(cancelled())throw runtime_error("Cancelled");
+  int running=0;multi_check(curl_multi_perform(pool.multi,&running));
+  int queued=0;
+  while(auto *msg=curl_multi_info_read(pool.multi,&queued)){
+   if(msg->msg!=CURLMSG_DONE)continue;
+   for(auto &s:pool.slots)if(s.active&&s.easy==msg->easy_handle){
+    auto result=msg->data.result;long code=0;curl_off_t bytes=0;
+    curl_easy_getinfo(s.easy,CURLINFO_RESPONSE_CODE,&code);
+    curl_easy_getinfo(s.easy,CURLINFO_SIZE_UPLOAD_T,&bytes);
+    multi_check(curl_multi_remove_handle(pool.multi,s.easy));s.active=false;--active;
+    if(result!=CURLE_OK)throw runtime_error("Upload: "+curl_error(result,s.error));
+    if(code<200||code>=300)throw runtime_error("Upload HTTP "+to_string(code));
+    if(bytes!=upload_chunk_bytes)throw runtime_error("Incomplete upload");
+    phase_bytes+=bytes;++completed;
+    break;
+   }
+  }
+  if(cancelled())throw runtime_error("Cancelled");
+  // Start new requests only before the target time; finish in-flight POSTs
+  // so final throughput excludes unacknowledged or incomplete request bodies.
+  if(elapsed(phase_start)<measurement_seconds)
+   for(auto &s:pool.slots)if(!s.active&&launched<upload_chunks)launch(s);
+  if(elapsed(last)>=0.15||active==0){
+   curl_off_t total=phase_bytes;
+   for(auto &s:pool.slots)if(s.active){curl_off_t n=0;curl_easy_getinfo(s.easy,CURLINFO_SIZE_UPLOAD_T,&n);total+=n;}
+   num(state,"live_mbit",double(total)*8/max(elapsed(phase_start),0.000001)/1e6);publish();last=Clock::now();
+  }
+  if(active>0){int ready=0;multi_check(curl_multi_poll(pool.multi,nullptr,0,100,&ready));}
+ }
+ if(completed==0)throw runtime_error("No completed uploads");
+ double seconds=elapsed(phase_start),rate=double(phase_bytes)*8/max(seconds,0.000001)/1e6;
+ num(state,"upload_mbit",rate);num(state,"upload_bytes",phase_bytes);num(state,"upload_seconds",seconds);num(state,"live_mbit",rate);publish();
+}
 static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip=exit_ip();put(state,"exit_ip",ip);publish();
  string ping=backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php";
  phase("latency");vector<double> p;int failed=0;for(int i=0;i<8;i++){try{p.push_back(request(bust(ping)).ms);}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/latency] "<<e.what()<<'\n';++failed;if(failed>=3&&p.empty())throw;}}if(p.size()<3)throw runtime_error("Latency: too few successful HTTPS probes");num(state,"ping_ms",median(p));num(state,"jitter_ms",jitter(p));num(state,"failed_probes",failed);num(state,"probe_count",8);publish();
  string dl=backend=="cloudflare"?base+"/__down?bytes=50000000":base+"/garbage.php?ckSize=50";
  measure_phase("download",dl,0);
  string ul=backend=="cloudflare"?base+"/__up":base+"/empty.php";
- measure_phase("upload",ul,16000000);
+ measure_upload(ul);
  put(state,"stage","done");put(state,"status","done");publish();return ip;
 }
 // Choose a reachable endpoint without changing any global routing.

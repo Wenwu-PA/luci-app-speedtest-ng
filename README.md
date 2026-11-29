@@ -1,88 +1,49 @@
-# luci-app-speedtest-ng
+# Speedtest NG+
 
-A LuCI web interface to run and track network speed tests on OpenWrt routers, built on `speedtestcpp`.
+Lightweight, native network speed testing for OpenWrt.
 
-Inspired by [animegasan/luci-app-speedtest](https://github.com/animegasan/luci-app-speedtest), rewritten from the ground up with improved reliability, quality-of-life features, and support for both current OpenWrt package managers (`opkg` and `apk`).
+**DIRECT / VPN · C++17 · LuCI · Forkop**
 
-## Quick Install
-
-Auto-detects `opkg` / `apk` and installs the matching latest release package (`.ipk` or `.apk`):
-
-```shell
-wget -qO- https://raw.githubusercontent.com/vad-b/luci-app-speedtest-ng/main/install.sh | sh
-```
-
-Requires OpenWrt with LuCI. The package manager automatically installs the declared dependencies: `speedtestcpp`, `ucode`, `ucode-mod-fs` and `flock`.
-
-After installation, navigate to **Network -> Speedtest NG** in the LuCI web interface.
-
-Need manual package install options instead? See [Manual Installation](#manual-installation).
-
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center" valign="top" width="33.33%">
-      <b>Runs</b><br/>
-      <img src="docs/images/speedtest-ng-runs.png" alt="Runs" width="100%"/>
-    </td>
-    <td align="center" valign="top" width="33.33%">
-      <b>Run Details</b><br/>
-      <img src="docs/images/speedtest-ng-run-details.png" alt="Run Details" width="100%"/>
-    </td>
-    <td align="center" valign="top" width="33.33%">
-      <b>Settings</b><br/>
-      <img src="docs/images/speedtest-ng-settings.png" alt="Settings" width="100%"/>
-    </td>
-  </tr>
-</table>
-
+Speedtest NG+ is a fork of [Speedtest NG](https://github.com/vad-b/luci-app-speedtest-ng) maintained by [Wenwu-PA](https://github.com/Wenwu-PA). It measures internet performance directly from the router, independently of the client browser.
 
 ## Features
 
-- **Run tests** — All / Latency / Download / Upload, with live status.
-- **Full per-run detail** — timestamp, client (IP / ISP / location), server (name / host / sponsor / distance), ping, jitter, latency, download and upload.
-- **Run history** — a sortable table of every run to compare results at a glance, and open any run for its full details.
-- **Editable notes** — annotate any run; saved automatically as you type.
-- **Scheduling** — automatic tests via cron (days, time window, frequency, test type).
-- **Export** — TXT, CSV or JSON, filtered by all / manual / scheduled runs.
-- **Restore history** — Upload a previously exported JSON file in Settings to add missing tests. Existing results and notes are preserved, and duplicate IDs are skipped.
-- **Durable storage** — results are kept in a structured JSON store that survives reboots.
-- **Lightweight** — built on `speedtestcpp` and `ucode`, no heavy dependencies.
+- Independent DIRECT and VPN measurements through local Forkop routes.
+- Native C++17 engine with libcurl and json-c.
+- Four concurrent HTTPS upload streams, single-connection download.
+- Cloudflare and LibreSpeed, with automatic endpoint selection.
+- Animated Vector ASCII gauge, native LuCI themes, Russian and English UI.
+- HTTP latency, jitter, failed probes, external IP, bounded history and JSON export.
+- Bounded diagnostic journal in RAM. No resident measurement process.
 
-## How it works
+## Screenshots
 
-Speedtest NG is a LuCI front-end over the `speedtestcpp` CLI:
+![Speedtest NG+ Vector interface](docs/images/ngplus-vector.webp)
 
-- the web UI launches tests and shows, sorts, annotates and exports the results;
-- a small shell helper runs the test and owns the results file (a structured JSON store);
-- cron triggers the scheduled tests.
+## Installation
 
-## Manual Installation
+OpenWrt 24.10 (IPK) and 25.12 (APK), MediaTek Filogic / aarch64_cortex-a53 builds are provided as [GitHub Actions artifacts](https://github.com/Wenwu-PA/luci-app-speedtest-ng/actions/workflows/speedtest-ng-plus.yml). Select a successful build and download the matching artifact.
 
-### Install with `opkg` (`.ipk`)
+For OpenWrt 24.10, copy the IPK to the router and install with `opkg install /tmp/luci-app-speedtest-ng-plus_*.ipk`. If using Forkop 2.0.0 with a connection section named `main`, run `/usr/share/speedtest-ng-plus/setup-forkop` once, then `/etc/init.d/rpcd restart` and sign in to LuCI again.
 
-Download the latest `.ipk` package from [Releases](https://github.com/vad-b/luci-app-speedtest-ng/releases), upload it to the router's `/tmp` directory, then:
+Open **Network → Speedtest NG+**.
 
-```shell
-opkg install /tmp/luci-app-speedtest-ng_*.ipk
+## Build
+
+On an unprivileged x86-64 Linux host:
+
+```sh
+cd speedtest-ng-plus
+bash build.sh ipk
 ```
 
-### Install with `apk` (`.apk`)
+Use `bash build.sh apk` for the APK target. See [technical documentation](speedtest-ng-plus/README.md) for dependencies, route setup and tests.
 
-Download the latest `.apk` package from [Releases](https://github.com/vad-b/luci-app-speedtest-ng/releases), upload it to the router's `/tmp` directory, then:
+## Measurement notes
 
-```shell
-apk add --allow-untrusted --upgrade /tmp/luci-app-speedtest-ng-*.apk
-```
+The test runs on the router itself. HTTP latency is not ICMP ping; failed HTTP probes are not packet loss. Different routes may reach different Cloudflare locations. Throughput depends on the server, VPN protocol, router and connection. NG+ is not an Ookla client.
 
-## Development Tooling
+## Upstream and license
 
-- [Router SSH Tooling](.dev/router-ssh/README.md) — Configure router access, run commands, transfer files, and work in an open SSH session.
-- [Deploy Files](.dev/deploy-files/README.md) — Push working-tree files to the router for testing without building a package.
-- [Build Packages](.dev/build-packages/README.md) — Build `.apk` and `.ipk` packages locally using the same script as CI.
-- [Capture Screenshots](.dev/capture-screenshots/README.md) — Capture LuCI pages with a consistent width and synthetic data.
+The original Speedtest NG implementation remains in the repository; its documentation is preserved in [README.upstream.md](README.upstream.md). NG+ is a separate package under [GPL-3.0](LICENSE).
 
-## License
-
-[GPL-3.0](LICENSE)
