@@ -150,44 +150,43 @@ return view.extend({
         const historyBlock=el('section',{'class':'cbi-section'},[htitle,table,exportBtn]);
         const settings=el('section',{'class':'cbi-section','style':'display:none'},[]);
         const cfg=(k,d)=>uci.get('speedtest-ng-plus','main',k)||d;
-        const integrated=data[1].forkop===true;
-        const base=el('input',{'class':'cbi-input-text','type':'url','autocomplete':'off','placeholder':'https://example.org/backend','value':cfg('base','https://speed.cloudflare.com')});
+        const engine=el('select',{'class':'cbi-input-select'},[el('option',{'value':'auto'},tr('Automatic','Автоматически')),el('option',{'value':'cloudflare'},'Cloudflare'),el('option',{'value':'librespeed'},'LibreSpeed')]);engine.value=cfg('backend','auto');
+        const base=el('input',{'class':'cbi-input-text','type':'url','autocomplete':'off','value':cfg('base','https://speed.cloudflare.com')});
         const preset=el('select',{'class':'cbi-input-select'},[
             el('option',{'value':'auto'},tr('Automatic','Автоматически')),
             ...serverPresets.map((s,i)=>el('option',{'value':String(i)},s.name)),
-            el('option',{'value':'custom'},tr('Custom LibreSpeed backend','Свой сервер LibreSpeed'))
+            el('option',{'value':'custom'},tr('Custom HTTPS backend','Свой HTTPS-сервер'))
         ]);
-        const backend=cfg('backend','auto');
-        const idx=serverPresets.findIndex(s=>s.engine===backend&&s.url===base.value.replace(/\/+$/,''));
-        preset.value=backend==='auto'?'auto':idx<0?'custom':String(idx);
-        let customUrl=preset.value==='custom'?base.value:'';
+        function syncPreset(){
+            const i=serverPresets.findIndex(s=>s.engine===engine.value&&s.url===base.value.replace(/\/+$/,''));
+            preset.value=engine.value==='auto'?'auto':i<0?'custom':String(i);
+        }
+        syncPreset();
+        preset.addEventListener('change',()=>{
+            if(preset.value==='auto'){engine.value='auto';base.value=serverPresets[0].url;}
+            else if(preset.value!=='custom'){const s=serverPresets[Number(preset.value)];if(s){engine.value=s.engine;base.value=s.url;}}
+            else if(engine.value!=='librespeed'){engine.value='librespeed';base.value='';}
+        });
+        engine.addEventListener('change',()=>{base.value=engine.value==='librespeed'?'':'https://speed.cloudflare.com';syncPreset();});
+        base.addEventListener('input',syncPreset);
         const port=el('input',{'class':'cbi-input-text','type':'number','min':'1','max':'65535','value':cfg('proxy_port','17890')});
         const user=el('input',{'class':'cbi-input-text','autocomplete':'off','value':cfg('proxy_user','')});
-        const pass=el('input',{'class':'cbi-input-text','type':'password','autocomplete':'new-password','value':''});
+        const pass=el('input',{'class':'cbi-input-text','type':'password','autocomplete':'new-password','value':cfg('proxy_password','')});
         const field=(label,input)=>el('div',{'class':'st-metric'},[el('label',{},label),input]);
-        const customField=field(tr('LibreSpeed HTTPS backend','HTTPS-адрес LibreSpeed'),base);
         const settingsNotice=el('div',{'role':'status','style':'margin:10px 0'},'');
-        function toggleCustom(){customField.style.display=preset.value==='custom'?'':'none';if(preset.value==='custom')base.value=customUrl;}
-        base.addEventListener('input',()=>{customUrl=base.value;});
-        preset.addEventListener('change',toggleCustom);
-        toggleCustom();
         const saveSettings=button(tr('Save','Сохранить'),async()=>{
             if(busy||pending||unknown){text(settingsNotice,tr('Stop the test first','Сначала останови тест'));return;}
-            const custom=preset.value==='custom';
-            const chosen=custom?{engine:'librespeed',url:base.value.trim()}:preset.value==='auto'?{engine:'auto',url:serverPresets[0].url}:serverPresets[Number(preset.value)];
-            if(!chosen||!/^https:\/\/[^\s/?#@]+(?:\/[^\s?#@]*)?$/.test(chosen.url)||(!integrated&&!port.checkValidity())){text(settingsNotice,tr('Enter a valid HTTPS backend and port','Укажи корректный HTTPS-адрес и порт'));return;}
+            const url=engine.value==='librespeed'?base.value.trim():serverPresets[0].url;
+            if(!/^https:\/\/[^\s/?#@]+(?:\/[^\s?#@]*)?$/.test(url)||!port.checkValidity()){text(settingsNotice,tr('Enter a valid HTTPS backend and port','Укажи корректный HTTPS-адрес и порт'));return;}
             pending=true;syncButtons();saveSettings.disabled=true;
             try{
-                await call(['settings',chosen.engine,chosen.url,integrated?'27891':port.value,integrated?'':user.value,integrated?'':pass.value]);
+                await call(['settings',engine.value,url,port.value,user.value,pass.value]);
                 await refresh();
                 text(settingsNotice,tr('Saved','Сохранено'));
             }catch(e){diagnostic('settings',e.message);text(settingsNotice,e.message);}
             finally{pending=false;saveSettings.disabled=false;syncButtons();}
         },true);
-        settings.append(field(tr('Test server','Сервер измерения'),preset),customField);
-        if(integrated)settings.append(el('p',{},tr('Forkop: local DIRECT and VPN routes are configured automatically.','Forkop: локальные маршруты DIRECT и VPN настроены автоматически.')));
-        else settings.append(field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass));
-        settings.append(saveSettings,settingsNotice);
+        settings.append(field(tr('Test server','Сервер измерения'),preset),field(tr('Engine','Движок'),engine),field(tr('HTTPS endpoint / LibreSpeed backend URL','HTTPS-адрес / backend LibreSpeed'),base),field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass),saveSettings,settingsNotice);
         const logs=el('section',{'class':'cbi-section','style':'display:none'},[el('h3',{},tr('Error log','Журнал ошибок')),el('p',{},tr('Router errors (until reboot) and browser errors (this session).','Ошибки роутера до перезагрузки и ошибки текущей сессии браузера.')),button(tr('Refresh','Обновить'),loadLogs),logText]);
         const tabs=['test','history','settings','logs'].map((t,i)=>button([tr('Speed test','Тест скорости'),tr('History','История'),tr('Settings','Настройки'),tr('Errors','Ошибки')][i],()=>{currentTab=t;test.style.display=t==='test'?'':'none';settings.style.display=t==='settings'?'':'none';logs.style.display=t==='logs'?'':'none';historyBlock.style.display=t==='test'||t==='history'?'':'none';if(t==='logs')loadLogs();tabs.forEach((b,j)=>b.className='cbi-button '+(j===i?'cbi-button-action':'cbi-button-neutral'));historyView();},i===0));
         const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}.st-vector-stage{font-size:.8rem;opacity:.72;letter-spacing:.035em;margin:4px 0 10px}.st-vector-number{font-size:clamp(2.5rem,5vw,3.5rem);font-weight:650;line-height:1.05;letter-spacing:-.055em;font-variant-numeric:tabular-nums}.st-vector-unit{opacity:.65;font-size:.8rem;margin:8px 0 24px}.st-vector-box{container-type:inline-size;width:100%;max-width:440px;margin:0 auto;padding-bottom:12px}.st-vector-grid{font-family:monospace;font-size:clamp(5px,1vw,12px);font-size:clamp(5px,2.5cqw,12px);line-height:1;letter-spacing:0;width:60ch;margin:auto;white-space:pre;font-weight:600;text-align:left}.st-vector-row{height:1em;white-space:pre}.st-vector-tail,.st-vector-fill,.st-vector-warm{color:var(--primary-color,#729fcb)}.st-vector-tail{opacity:.48}.st-vector-warm{opacity:.83}.st-vector-head{color:inherit;font-weight:900;text-shadow:0 0 .45em currentColor}.st-vector-track{opacity:.15}.st-vector-scale{display:flex;justify-content:space-between;opacity:.65;font-size:.72rem;font-variant-numeric:tabular-nums;margin:10px auto 0;width:92%;border-top:1px solid var(--border-color,rgba(128,128,128,.22));padding-top:8px}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');

@@ -33,9 +33,7 @@ cooldown() {
      if [ -s "$1" ]; then read -r until < "$1" || until=0; fi
      case "$until" in ''|*[!0-9]*) until=0;; esac
    }
-   # Preserve the old shared cooldown until it expires; the obsolete
-   # cooldown-auto flag from 0.1.10 is redundant with its operator file.
-   read_until "$D/cooldown"; shared=$until
+   # Obsolete unscoped cooldown files cannot block independent operators.
    if [ "$backend" = auto ]; then
      earliest=
      for key in cloudflare kabi librespeed inea clouvider sharktech cesnet turris dhig; do
@@ -47,7 +45,6 @@ cooldown() {
    else
      read_until "$D/cooldown-$key"; max=$until
    fi
-   if [ "$shared" -gt "$max" ]; then max=$shared; fi
    if [ "$max" -gt "$now" ]; then echo "$((max-now))"; else echo 0; fi
 }
 case "${1:-}" in
@@ -81,7 +78,6 @@ case "${1:-}" in
    flock -n 9 || err 'A test is already running'
    backend=$2; base=$3; port=$4; user=$5; password=$6
    if [ "$backend" = auto ] || [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
-   if [ -f /etc/config/forkop ]; then port=27891; user=; password=; fi
    case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
    case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
    case "$base" in *'?'*|*'#'*|*'@'*|*' '*) err 'Invalid endpoint';; esac

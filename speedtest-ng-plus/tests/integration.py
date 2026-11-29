@@ -139,6 +139,7 @@ with tempfile.TemporaryDirectory() as tmp:
     auto_socks.targets={'speed.cloudflare.com':direct.server_port,'fast.kabi.tk':vpn.server_port}
     start(auto_socks);env['SPEEDTEST_DIRECT_PORT']=str(auto_socks.server_address[1])
     direct.rate_limit=True
+    (runtime/'cooldown').write_text(str(int(time.time())+180))
     (runtime/'cooldown-auto').write_text(str(int(time.time())+180))
     assert run('direct','auto')==0,state()
     assert state()['server']=='https://fast.kabi.tk' and state()['backend']=='librespeed',state()
@@ -150,6 +151,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print('PASS: automatic failover on 429 and subsequent tests skip cooled-down operator')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
+    (runtime/'cooldown').unlink()
     (runtime/'cooldown-cloudflare').unlink()
     direct.rate_limit=False
     auto_socks.shutdown();auto_socks.server_close()

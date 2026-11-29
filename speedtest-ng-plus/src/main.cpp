@@ -60,7 +60,7 @@ static long long remaining_file(const string &name){
  return until>now?until-now:0;
 }
 static long long cooldown_remaining(){
- return max(remaining_file("cooldown"),backend=="auto"?0LL:remaining_file("cooldown-"+cooldown_key(base)));
+ return backend=="auto"?0LL:remaining_file("cooldown-"+cooldown_key(base));
 }
 static void check_cooldown(){
  const auto left=cooldown_remaining();
@@ -226,7 +226,7 @@ static void auto_endpoint(const string &selected){
  bool eligible=false;
  for(const auto &candidate:candidates){backend=candidate.first;base=candidate.second;if(cooldown_remaining()>0)continue;eligible=true;bool ok=true;
   vector<string> routes=selected=="compare"?vector<string>{"direct","vpn"}:vector<string>{selected};
-  for(const auto &m:routes){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"server",base);put(state,"status","running");phase("route");try{exit_ip();request(bust(backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php"));}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}}
+  for(const auto &m:routes){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"server",base);put(state,"status","running");phase("route");try{exit_ip();request(bust(backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php"));}catch(const RateLimited &e){if(cancelled()||cooldown_remaining()==0)throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}}
   if(ok)return;
  }
  throw runtime_error(eligible?"No reachable HTTPS test endpoint. Check local routes or select a LibreSpeed backend.":"All test operators are cooling down. Try again after the indicated pause.");
@@ -256,12 +256,14 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
    else if(!directError.empty())put(state,"warning","DIRECT failed: "+directError+"; VPN route not independently compared");
    record();publish();
   }else{
-   try{run(selected);}
-   catch(const RateLimited &e){
-    if(!automatic_selection||cancelled())throw;
-    cerr<<stamp()<<" ["<<mode<<"/"<<stage<<"] "<<base<<": "<<e.what()<<"; selecting an independent server once\n";
-    // Re-measure both phases on one new endpoint; never combine partial results.
-    auto_endpoint(selected);run(selected);
+   for(;;){
+    try{run(selected);break;}
+    catch(const RateLimited &e){
+     if(!automatic_selection||cancelled()||cooldown_remaining()==0)throw;
+     cerr<<stamp()<<" ["<<mode<<"/"<<stage<<"] "<<base<<": "<<e.what()<<"; selecting another independent server\n";
+     // Each rejected operator is now cooling down; restart both phases on a new endpoint.
+     auto_endpoint(selected);
+    }
    }
    record();
   }

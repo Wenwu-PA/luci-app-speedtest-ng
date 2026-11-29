@@ -67,10 +67,16 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  const preset=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='Poznan · INEA'));
  const url=nodes.find(n=>n.attrs.type==='url');
  preset.value='1';preset.change();await btn('Save').attrs.click();
- assert.equal(saved.join('|'),'librespeed|https://fast.kabi.tk|27891||');
+ assert.equal(saved.join('|'),'librespeed|https://fast.kabi.tk|17890||');
+ const engine=nodes.find(n=>n.tag==='select'&&n.children.some(c=>c.textContent==='LibreSpeed'));
+ const port=nodes.find(n=>n.attrs.type==='number');
+ const pass=nodes.find(n=>n.attrs.type==='password');
+ assert.ok(engine&&port&&pass,'manual settings must remain visible with Forkop');
+ assert.equal(engine.value,'librespeed');assert.equal(url.value,'https://fast.kabi.tk');
  preset.value='custom';preset.change();url.value='';await btn('Save').attrs.click();
  assert.equal(saved[1],'https://fast.kabi.tk');
  preset.value='auto';preset.change();await btn('Save').attrs.click();
- assert.equal(saved.join('|'),'auto|https://speed.cloudflare.com|27891||');
+ port.value='12345';await btn('Save').attrs.click();
+ assert.equal(saved.join('|'),'auto|https://speed.cloudflare.com|12345||');
  console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
 })().catch(e=>{console.error(e);process.exitCode=1;});
