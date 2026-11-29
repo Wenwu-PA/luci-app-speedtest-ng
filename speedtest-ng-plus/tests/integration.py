@@ -18,6 +18,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith('/__down?bytes=50000000') or '/garbage' in self.path:
             if getattr(self.server,'fail_download',False):
                 self.send_response(503); self.send_header('Content-Length','0'); self.end_headers(); return
+            self.server.download_requests+=1
             size=32*1048576 if 'ckSize=32&' in self.path else 50000000
             self.send_response(200); self.send_header('Content-Length',str(size)); self.end_headers()
             with self.server.upload_lock:
@@ -39,6 +40,15 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             self.server.peak_uploads=max(self.server.peak_uploads,self.server.active_uploads)
         try:
             rem=int(self.headers['Content-Length'])
+            if rem>getattr(self.server,'max_post',640000000):
+                self.server.rejected_posts+=1
+                self.send_response(413); self.send_header('Content-Length','0'); self.send_header('Connection','close'); self.end_headers()
+                self.close_connection=True
+                return
+            if getattr(self.server,'fail_upload',False):
+                self.send_response(503); self.send_header('Content-Length','0'); self.send_header('Connection','close'); self.end_headers()
+                self.close_connection=True
+                return
             # Make overlapping requests observable, without changing their bytes.
             time.sleep(.03)
             while rem:
@@ -89,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:spd-rudp.hostkey.ru,DNS:speedtest.59telecom.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru,DNS:speed.cloudflare.com','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
-        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.active_downloads=0;s.peak_downloads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
+        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.download_requests=0;s.rejected_posts=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.active_downloads=0;s.peak_downloads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
     direct=endpoint('198.51.100.10'); vpn=endpoint('203.0.113.20'); socks=Relay(('127.0.0.1',0),Socks);socks.target=vpn.server_port;start(socks)
     runtime=d/'run';runtime.mkdir(); history=d/'history.json'; env={**os.environ,'SSL_CERT_FILE':str(cert)}
     def command(mode,engine='cloudflare',port=None):return [BIN,mode,engine,f'https://localhost:{direct.server_port}',str(port or socks.server_address[1]),str(runtime),str(history)]
@@ -102,7 +112,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
     assert [r['download_streams'] for r in records]==[4,1],records
-    assert [r['upload_streams'] for r in records]==[4,6],records
+    assert [r['upload_streams'] for r in records]==[4,4],records
     assert direct.peak_downloads>=2 and vpn.peak_downloads==1
     assert direct.peak_uploads>=2 and vpn.peak_uploads>=2
     for r in records:
@@ -160,6 +170,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('direct','auto')==0,state()
     assert state()['server']=='https://spd-rudp.hostkey.ru',state()
     assert vpn.get_count==before,'fallback contacted without a real failure'
+    # 413 reduces POST size within the same upload phase, without a second download.
+    direct.max_post=2000000
+    before=vpn.get_count
+    old_rejections=direct.rejected_posts
+    assert run('direct','auto')==0,state()
+    assert state()['server']=='https://spd-rudp.hostkey.ru',state()
+    assert state()['upload_chunk_bytes']<=2000000 and direct.rejected_posts>old_rejections,state()
+    assert 0<state()['upload_bytes']<=state()['upload_attempted_bytes']<=640000000,state()
+    assert vpn.get_count==before,'413 contacted another endpoint'
+    direct.max_post=640000000
+    # A terminal upload failure must keep completed download and not restart on fallback.
+    direct.fail_upload=True
+    before=vpn.get_count
+    assert run('direct','auto')!=0,state()
+    assert state()['server']=='https://spd-rudp.hostkey.ru' and state()['download_mbit']>0,state()
+    assert vpn.get_count==before,'upload failure restarted on another endpoint'
+    direct.fail_upload=False
+    print('PASS: adaptive POST size and no second download on upload failure')
     direct.fail_download=True
     assert run('direct','auto')==0,state()
     assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
