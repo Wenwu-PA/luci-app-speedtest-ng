@@ -20,8 +20,9 @@ jobs:
           persist-credentials: false
       - name: Install prerequisites
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential flex bison gawk gcc-multilib g++-multilib gettext libncurses-dev libssl-dev python3-setuptools swig rsync unzip zlib1g-dev file wget curl zstd libcurl4-openssl-dev libjson-c-dev
+          apt_options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y build-essential flex bison gawk gcc-multilib g++-multilib gettext libncurses-dev libssl-dev python3-setuptools swig rsync unzip zlib1g-dev file wget curl zstd libcurl4-openssl-dev libjson-c-dev
       - name: Host engine tests
         working-directory: speedtest-ng-plus
         run: |
