@@ -18,12 +18,11 @@ const button = (label, fn, primary) => el('button', {'class': 'cbi-button '+(pri
 const text = (n,v) => { n.textContent = v; };
 const stageNames = { route:tr('Preparing','Подготовка'), latency:tr('Latency test','Тест задержки'), download:tr('Download test','Тест загрузки'), upload:tr('Upload test','Тест отдачи'), done:tr('Complete','Готово') };
 
-// Vector: tapered six-row ASCII beam. No canvas, fonts or external assets.
+// Vector: rectangular six-row ASCII beam. No canvas, fonts or external assets.
 function vector(speed, max, row) {
     const n=60, ratio=Math.max(0,Math.min(1,speed/Math.max(1,max)));
-    const tip=Math.ceil(n*ratio), inset=[2,1,0,0,1,2][row];
-    const lit=ratio>=1?n:Math.max(0,tip-inset);
-    const hot=lit>0&&lit<n?1:0, warm=Math.min(3,lit-hot);
+    const lit=Math.ceil(n*ratio);
+    const hot=lit>0?1:0, warm=Math.min(3,lit-hot);
     const fade=Math.min(4,lit-hot-warm);
     const glyph=row===0||row===5?':':row===1||row===4?'=':'#';
     return [glyph.repeat(fade),glyph.repeat(lit-hot-warm-fade),'+'.repeat(warm),
@@ -76,8 +75,19 @@ return view.extend({
         function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked;stop.disabled=pending||(!busy&&!unknown);}
         let frame=0, displayed=0, target=-1, gaugeMax=500, lastFrame=0, resetTimer=0, resetGeneration=0;
         const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
-        function drawGauge(v){displayed=v;for(let y=0;y<cells.length;y++){const parts=vector(v,gaugeMax,y);cells[y].forEach((n,i)=>{if(n.textContent!==parts[i])text(n,parts[i]);});}text(speed,v.toFixed(2));}
-        function animateGauge(v,max,duration=240){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now();lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=32){drawGauge(from+(v-from)*(1-Math.pow(1-p,3)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
+        function drawGauge(v){
+            displayed=v;
+            const position=60*Math.max(0,Math.min(1,v/gaugeMax));
+            const fraction=position>0?position-Math.ceil(position)+1:0;
+            const opacity=(.22+.78*fraction).toFixed(3);
+            for(let y=0;y<cells.length;y++){
+                const parts=vector(v,gaugeMax,y);
+                cells[y].forEach((n,i)=>{if(n.textContent!==parts[i])text(n,parts[i]);});
+                if(cells[y][3].style.opacity!==opacity)cells[y][3].style.opacity=opacity;
+            }
+            const value=v.toFixed(2);if(speed.textContent!==value)text(speed,value);
+        }
+        function animateGauge(v,max,duration=320){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now();lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=15){drawGauge(from+(v-from)*(1-Math.pow(1-p,2)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
         function cancelReset(){clearTimeout(resetTimer);resetTimer=0;resetGeneration++;}
         function updateGauge(r,wasBusy){
             const v=Math.max(0,Number(r.live_mbit)||0);

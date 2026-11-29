@@ -40,11 +40,13 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  for(let row=0;row<6;row++)for(let v of [0,1,10,250,499,500,1000]){
   const parts=vector(v,500,row);assert.equal(parts.join('').length,60);
   if(v===0)assert.equal(parts[4],'.'.repeat(60));
+  assert.equal(parts[4].length,vector(v,500,0)[4].length,'all six rows share the same rectangular edge');
+  assert.equal(parts[3].length,v>0?1:0);
  }
  assert.equal(speed.textContent,'0.00');
  assert.ok(nodes.some(n=>n.tag==='h2'&&n.textContent==='Speedtest by Wenwu'));
  await btn('Start').attrs.click();
- state.live_mbit=300;await advance(700);assert.equal(speed.textContent,'300.00');
+ state.live_mbit=300;await advance(400);assert.ok(Number(speed.textContent)>0&&Number(speed.textContent)<300,'intermediate speed');await advance(350);assert.equal(speed.textContent,'300.00');
  state={...state,stage:'upload',download_mbit:350,live_mbit:180};await advance(700);assert.equal(speed.textContent,'180.00');
  fail=true;await advance(350);assert.equal(speed.textContent,'180.00');assert.ok(btn('Start').disabled);
  await btn('Start').attrs.click();assert.equal(starts,1);
