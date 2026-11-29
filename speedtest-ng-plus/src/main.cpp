@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include <curl/curl.h>
+#include <json-c/json.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <arpa/inet.h>
+using Clock=std::chrono::steady_clock;
+using namespace std;
+static string dir, history, mode, backend, base, proxy, auth;
+static json_object *state=nullptr;
+static CURL *connection=nullptr;
+static string stage;
+static Clock::time_point last;
+static double elapsed(Clock::time_point t){return chrono::duration<double>(Clock::now()-t).count();}
+static void put(json_object *o,const char *k,const string &v){json_object_object_add(o,k,json_object_new_string(v.c_str()));}
+static void num(json_object *o,const char *k,double v){json_object_object_add(o,k,json_object_new_double(v));}
+static void save(const string &path,json_object *o){string tmp=path+".new"; if(json_object_to_file_ext(tmp.c_str(),o,JSON_C_TO_STRING_PLAIN)!=0)throw runtime_error("Cannot write state"); if(rename(tmp.c_str(),path.c_str())) {unlink(tmp.c_str());throw runtime_error("Cannot replace state");}}
+static void publish(){save(dir+"/status.json",state);}
+static bool cancelled(){return access((dir+"/cancel").c_str(),F_OK)==0;}
+static void phase(const string &s){stage=s;put(state,"stage",s);num(state,"live_mbit",0);publish();}
+static string stamp(){time_t t=time(nullptr);char b[32];tm m{};gmtime_r(&t,&m);strftime(b,sizeof b,"%Y-%m-%dT%H:%M:%SZ",&m);return b;}
+struct Transfer {Clock::time_point start=Clock::now(); bool capture=false, measure=false, upload=false; size_t received=0; string body; curl_off_t remaining=0;};
+static size_t write_cb(char *p,size_t s,size_t n,void *u){auto *t=static_cast<Transfer*>(u);size_t z=s*n;t->received+=z;if(t->received>64ULL*1024*1024)return 0;if(t->capture){if(t->body.size()+z>65536)return 0;t->body.append(p,z);}return z;}
+static size_t read_cb(char *p,size_t s,size_t n,void *u){auto *t=static_cast<Transfer*>(u);size_t z=static_cast<size_t>(min<curl_off_t>(s*n,t->remaining));memset(p,'x',z);t->remaining-=z;return z;}
+static int progress(void *u,curl_off_t,curl_off_t down,curl_off_t,curl_off_t up){auto *t=static_cast<Transfer*>(u);if(cancelled())return 1;if(t->measure&&elapsed(last)>=0.25){double sec=elapsed(t->start);num(state,"live_mbit",sec>0?double(t->upload?up:down)*8/sec/1e6:0);try{publish();}catch(...){return 1;}last=Clock::now();}return 0;}
+struct Response {string body; double ms=0, mbit=0; curl_off_t bytes=0;};
+static Response request(const string &url,bool capture=false,curl_off_t upload=0,bool measure=false){
+ if(cancelled())throw runtime_error("Cancelled");
+ if(!connection)throw runtime_error("curl init failed");
+ curl_easy_reset(connection); Transfer t;t.capture=capture;t.measure=measure;t.upload=upload>0;t.remaining=upload;
+ auto h=connection;curl_easy_setopt(h,CURLOPT_URL,url.c_str());curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"https");curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,measure?8L:4L);curl_easy_setopt(h,CURLOPT_TIMEOUT,measure?40L:6L);curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);curl_easy_setopt(h,CURLOPT_LOW_SPEED_LIMIT,1L);curl_easy_setopt(h,CURLOPT_LOW_SPEED_TIME,10L);curl_easy_setopt(h,CURLOPT_SSL_VERIFYPEER,1L);curl_easy_setopt(h,CURLOPT_SSL_VERIFYHOST,2L);curl_easy_setopt(h,CURLOPT_USERAGENT,"Speedtest-NG-Plus/0.1");curl_easy_setopt(h,CURLOPT_HTTP_VERSION,CURL_HTTP_VERSION_1_1);curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,write_cb);curl_easy_setopt(h,CURLOPT_WRITEDATA,&t);curl_easy_setopt(h,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(h,CURLOPT_XFERINFOFUNCTION,progress);curl_easy_setopt(h,CURLOPT_XFERINFODATA,&t);curl_easy_setopt(h,CURLOPT_BUFFERSIZE,65536L);
+ if(const char *ca=getenv("SSL_CERT_FILE"))curl_easy_setopt(h,CURLOPT_CAINFO,ca);
+ if(mode=="vpn"){curl_easy_setopt(h,CURLOPT_PROXY,proxy.c_str());curl_easy_setopt(h,CURLOPT_PROXYTYPE,CURLPROXY_SOCKS5_HOSTNAME);curl_easy_setopt(h,CURLOPT_NOPROXY,"");if(!auth.empty())curl_easy_setopt(h,CURLOPT_PROXYUSERPWD,auth.c_str());}else{curl_easy_setopt(h,CURLOPT_PROXY,"");curl_easy_setopt(h,CURLOPT_NOPROXY,"*");}
+ if(upload){curl_easy_setopt(h,CURLOPT_POST,1L);curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE_LARGE,upload);curl_easy_setopt(h,CURLOPT_READFUNCTION,read_cb);curl_easy_setopt(h,CURLOPT_READDATA,&t);}
+ t.start=Clock::now();last=t.start; CURLcode rc=curl_easy_perform(h);if(rc!=CURLE_OK)throw runtime_error(cancelled()?"Cancelled":curl_easy_strerror(rc));long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);if(code<200||code>=300)throw runtime_error("HTTP "+to_string(code));double seconds=0,ttfb=0;curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&seconds);curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&ttfb);curl_off_t bytes=0;curl_easy_getinfo(h,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);if(upload&&bytes!=upload)throw runtime_error("Incomplete upload");Response r;r.body=move(t.body);r.ms=ttfb*1000;r.bytes=bytes;r.mbit=seconds>0?double(bytes)*8/seconds/1e6:0;return r;
+}
+static string bust(const string &u){return u+(u.find('?')==string::npos?"?":"&")+"r="+to_string(Clock::now().time_since_epoch().count());}
+static string value_line(const string &s,const string &key){size_t p=0;while(p<s.size()){auto e=s.find('\n',p);if(e==string::npos)e=s.size();if(s.compare(p,key.size(),key)==0)return s.substr(p+key.size(),e-p-key.size());p=e+1;}return "";}
+static double median(vector<double> v){sort(v.begin(),v.end());return v.size()%2?v[v.size()/2]:(v[v.size()/2-1]+v[v.size()/2])/2;}
+static double jitter(const vector<double>&v){double n=0;for(size_t i=1;i<v.size();++i)n+=abs(v[i]-v[i-1]);return v.size()>1?n/(v.size()-1):0;}
+static void record(){json_object *a=json_object_from_file(history.c_str());if(!a||!json_object_is_type(a,json_type_array)){if(a)json_object_put(a);a=json_object_new_array();}while(json_object_array_length(a)>=50)json_object_array_del_idx(a,0,1);json_object_array_add(a,json_object_get(state));try{save(history,a);}catch(...){json_object_put(a);throw;}json_object_put(a);}
+static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip;
+ if(backend=="cloudflare"){auto r=request(base+"/cdn-cgi/trace",true);ip=value_line(r.body,"ip=");put(state,"location",value_line(r.body,"colo="));}else{auto r=request(bust(base+"/getIP.php"),true);auto *j=json_tokener_parse(r.body.c_str());json_object *v=nullptr;if(j&&json_object_object_get_ex(j,"processedString",&v))ip=json_object_get_string(v);if(j)json_object_put(j);if(ip.empty())ip=r.body;auto sep=ip.find(" - ");if(sep!=string::npos)ip.resize(sep);}
+ while(!ip.empty()&&(ip.back()=='\n'||ip.back()=='\r'||ip.back()==' '))ip.pop_back();
+ unsigned char addr[16];char normalized[INET6_ADDRSTRLEN];int family=inet_pton(AF_INET,ip.c_str(),addr)==1?AF_INET:inet_pton(AF_INET6,ip.c_str(),addr)==1?AF_INET6:0;
+ if(!family||!inet_ntop(family,addr,normalized,sizeof normalized))throw runtime_error("Exit IP unavailable; route not confirmed");
+ ip=normalized;put(state,"exit_ip",ip);publish();
+ string ping=backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php";
+ phase("latency");vector<double> p;int failed=0;for(int i=0;i<8;i++){try{p.push_back(request(bust(ping)).ms);}catch(...){if(cancelled())throw;++failed;}}if(p.size()<3)throw runtime_error("Too few successful latency probes");num(state,"ping_ms",median(p));num(state,"jitter_ms",jitter(p));num(state,"failed_probes",failed);num(state,"probe_count",8);publish();
+ phase("download");string dl=backend=="cloudflare"?base+"/__down?bytes=50000000":base+"/garbage.php?ckSize=50";auto d=request(bust(dl),false,0,true);if(d.bytes<1000000||(backend=="cloudflare"&&d.bytes!=50000000))throw runtime_error("Incomplete download");num(state,"download_mbit",d.mbit);num(state,"download_bytes",d.bytes);publish();
+ phase("upload");string ul=backend=="cloudflare"?base+"/__up":base+"/empty.php";auto u=request(bust(ul),false,16000000,true);num(state,"upload_mbit",u.mbit);num(state,"upload_bytes",u.bytes);num(state,"live_mbit",0);put(state,"stage","done");put(state,"status","done");publish();return ip;
+}
+int main(int argc,char **argv){if(argc==2&&string(argv[1])=="--selftest"){if(median({1,5,3,7})!=4||jitter({10,12,16})!=3||value_line("a=1\nip=foo\n","ip=")!="foo")return 1;cout<<"selftest OK\n";return 0;}
+ if(argc!=7){cerr<<"usage: speedtest-ng-plus MODE BACKEND HTTPS_BASE PORT RUNTIME HISTORY\n";return 2;}string selected=argv[1];backend=argv[2];base=argv[3];string port=argv[4];dir=argv[5];history=argv[6];if(const char *a=getenv("SPEEDTEST_PROXY_AUTH"))auth=a;while(!base.empty()&&base.back()=='/')base.pop_back();if((selected!="direct"&&selected!="vpn"&&selected!="compare")||(backend!="cloudflare"&&backend!="librespeed")||base.rfind("https://",0)!=0||base.find_first_of("?#@\r\n\t ")!=string::npos||port.empty()||port.find_first_not_of("0123456789")!=string::npos||port.size()>5||stoi(port)<1||stoi(port)>65535)return 2;proxy="socks5h://127.0.0.1:"+port;umask(0077);curl_global_init(CURL_GLOBAL_DEFAULT);int rc=0;
+ try {
+  if(selected=="compare"){
+   string a,b,directError;
+   try{a=run("direct");record();}catch(const exception&e){if(cancelled())throw;directError=e.what();put(state,"error",directError);put(state,"status","error");record();publish();}
+   b=run("vpn");
+   if(!a.empty()&&a==b)put(state,"warning","Same exit IP: VPN route not confirmed");
+   else if(!directError.empty())put(state,"warning","DIRECT failed: "+directError+"; VPN route not independently compared");
+   record();publish();
+  }else{run(selected);record();}
+ }catch(const exception&e){if(!state)state=json_object_new_object();put(state,"error",e.what());put(state,"status",cancelled()?"cancelled":"error");try{publish();}catch(...){}rc=1;}
+ if(connection)curl_easy_cleanup(connection);
+ if(state)json_object_put(state);
+ curl_global_cleanup();return rc;
+}

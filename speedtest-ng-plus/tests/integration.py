@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Offline TLS fixtures + SOCKS5 relay. No public network or router needed."""
+import concurrent.futures, http.server, json, os, pathlib, select, socket, socketserver, ssl, struct, subprocess, sys, tempfile, threading, time
+BIN = os.path.abspath(sys.argv[1])
+class Endpoint(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *args): pass
+    def respond(self, body=b''):
+        self.send_response(200); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path.startswith('/cdn-cgi/trace'):
+            self.respond(f'ip={self.server.ip}\ncolo=TEST\n'.encode())
+        elif self.path.startswith('/getIP.php'):
+            self.respond(json.dumps({'processedString':self.server.ip+' - Test ISP'}).encode())
+        elif self.path.startswith('/__down?bytes=50000000') or self.path.startswith('/garbage.php'):
+            self.send_response(200); self.send_header('Content-Length','50000000'); self.end_headers()
+            try:
+                buf=b'x'*65536; rem=50000000
+                while rem:
+                    n=min(rem,len(buf)); self.wfile.write(buf[:n]); rem-=n
+                    if self.server.slow: time.sleep(.005)
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLError): pass
+        else: self.respond()
+    def do_POST(self):
+        rem=int(self.headers['Content-Length'])
+        while rem:
+            b=self.rfile.read(min(rem,65536))
+            if not b: break
+            rem-=len(b)
+        self.respond()
+class QuietHTTP(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ssl.SSLError, BrokenPipeError, ConnectionResetError)): return
+        super().handle_error(request, client_address)
+class Relay(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True; daemon_threads=True
+class Socks(socketserver.BaseRequestHandler):
+    def handle(self):
+        def read(n):
+            b=b''
+            while len(b)<n:
+                v=self.request.recv(n-len(b))
+                if not v: raise EOFError
+                b+=v
+            return b
+        try:
+            ver,n=read(2); read(n); assert ver==5
+            self.request.sendall(b'\x05\x00'); ver,cmd,_,kind=read(4); assert ver==5 and cmd==1
+            if kind==3: read(read(1)[0])
+            elif kind==1: read(4)
+            elif kind==4: read(16)
+            else: raise ValueError('bad address type')
+            read(2)
+            with socket.create_connection(('127.0.0.1',self.server.target)) as peer:
+                self.request.sendall(b'\x05\x00\x00\x01'+b'\x00'*6)
+                while True:
+                    ready,_,_=select.select([self.request,peer],[],[],5)
+                    if not ready: return
+                    for src in ready:
+                        b=src.recv(65536)
+                        if not b: return
+                        (peer if src is self.request else self.request).sendall(b)
+        except (OSError, EOFError, AssertionError): pass
+
+def start(server): threading.Thread(target=server.serve_forever,daemon=True).start();return server
+with tempfile.TemporaryDirectory() as tmp:
+    d=pathlib.Path(tmp); key=d/'key.pem'; cert=d/'cert.pem'
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
+    def endpoint(ip):
+        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
+    direct=endpoint('198.51.100.10'); vpn=endpoint('203.0.113.20'); socks=Relay(('127.0.0.1',0),Socks);socks.target=vpn.server_port;start(socks)
+    runtime=d/'run';runtime.mkdir(); history=d/'history.json'; env={**os.environ,'SSL_CERT_FILE':str(cert)}
+    def command(mode,engine='cloudflare',port=None):return [BIN,mode,engine,f'https://localhost:{direct.server_port}',str(port or socks.server_address[1]),str(runtime),str(history)]
+    def run(mode,engine='cloudflare',port=None):
+        r=subprocess.run(['/usr/bin/time','-f','%M','-o',str(d/'rss')]+command(mode,engine,port),env=env,timeout=30);return r.returncode
+    def state():return json.loads((runtime/'status.json').read_text())
+    assert run('compare')==0, state()
+    records=json.loads(history.read_text()); assert len(records)==2
+    assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
+    assert all(r['download_bytes']==50000000 and r['upload_bytes']==16000000 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    print('PASS: DIRECT/VPN comparison via distinct TLS routes, correct payload counts')
+    print('Peak host RSS for comparison:',(d/'rss').read_text().strip(),'KiB')
+    assert run('vpn','librespeed')==0 and state()['exit_ip']=='203.0.113.20'
+    print('PASS: LibreSpeed JSON exit IP and transfers')
+    # SOCKS endpoint exists, but exits through same server as direct.
+    socks.target=direct.server_port
+    assert run('compare')==0 and 'Same exit IP' in state()['warning']
+    print('PASS: same-IP warning')
+    with socket.socket() as unavailable:
+        unavailable.bind(('127.0.0.1',0)); unavailable_port=unavailable.getsockname()[1]
+        assert run('vpn',port=unavailable_port)!=0 and state()['status']=='error'
+    print('PASS: unavailable proxy fails closed')
+    direct.slow=True
+    p=subprocess.Popen(command('direct'),env=env)
+    try:
+        end=time.monotonic()+10
+        while time.monotonic()<end:
+            if state().get('stage')=='download' and state().get('status')=='running': break
+            time.sleep(.02)
+        else: raise AssertionError('download never started')
+        (runtime/'cancel').touch(); assert p.wait(10)!=0 and state()['status']=='cancelled'
+    finally:
+        if p.poll() is None:p.kill();p.wait()
+    print('PASS: cancellation')
+    for server in (direct,vpn,socks):server.shutdown();server.server_close()

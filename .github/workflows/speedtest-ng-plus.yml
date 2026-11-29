@@ -1,0 +1,39 @@
+name: Build Speedtest NG+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'speedtest-ng-plus/**'
+      - '.github/workflows/speedtest-ng-plus.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [ipk, apk]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison gawk gcc-multilib g++-multilib gettext libncurses-dev libssl-dev python3-setuptools rsync unzip zlib1g-dev file wget curl zstd libcurl4-openssl-dev libjson-c-dev
+      - name: Host engine tests
+        working-directory: speedtest-ng-plus
+        run: |
+          g++ -std=c++17 -Os -Wall -Wextra -Werror src/main.cpp -lcurl -ljson-c -o /tmp/speedtest-ng-plus
+          /tmp/speedtest-ng-plus --selftest
+          python3 tests/integration.py /tmp/speedtest-ng-plus
+          node --check htdocs/luci-static/resources/view/speedtest-ng-plus/index.js
+          sh -n root/usr/share/speedtest-ng-plus/helper
+      - name: Build package
+        run: bash speedtest-ng-plus/build.sh '${{ matrix.format }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speedtest-ng-plus-${{ matrix.format }}
+          path: speedtest-ng-plus/dist/
+          if-no-files-found: error

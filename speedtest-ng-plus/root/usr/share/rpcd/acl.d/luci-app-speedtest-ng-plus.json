@@ -1,0 +1,7 @@
+{
+  "luci-app-speedtest-ng-plus": {
+    "description": "Access Speedtest NG+",
+    "read": {"uci":["speedtest-ng-plus"]},
+    "write": {"uci":["speedtest-ng-plus"],"file":{"/usr/share/speedtest-ng-plus/helper":["exec"]}}
+  }
+}
