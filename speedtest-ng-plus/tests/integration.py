@@ -73,12 +73,12 @@ with tempfile.TemporaryDirectory() as tmp:
     runtime=d/'run';runtime.mkdir(); history=d/'history.json'; env={**os.environ,'SSL_CERT_FILE':str(cert)}
     def command(mode,engine='cloudflare',port=None):return [BIN,mode,engine,f'https://localhost:{direct.server_port}',str(port or socks.server_address[1]),str(runtime),str(history)]
     def run(mode,engine='cloudflare',port=None):
-        r=subprocess.run(['/usr/bin/time','-f','%M','-o',str(d/'rss')]+command(mode,engine,port),env=env,timeout=30);return r.returncode
+        r=subprocess.run(['/usr/bin/time','-f','%M','-o',str(d/'rss')]+command(mode,engine,port),env=env,timeout=90);return r.returncode
     def state():return json.loads((runtime/'status.json').read_text())
     assert run('compare')==0, state()
     records=json.loads(history.read_text()); assert len(records)==2
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
-    assert all(r['download_bytes']==50000000 and r['upload_bytes']==16000000 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert all(50000000<=r['download_bytes']<=300000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=160000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
     print('PASS: DIRECT/VPN comparison via distinct TLS routes, correct payload counts')
     print('Peak host RSS for comparison:',(d/'rss').read_text().strip(),'KiB')
     assert run('vpn','librespeed')==0 and state()['exit_ip']=='203.0.113.20'
@@ -107,11 +107,32 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         end=time.monotonic()+10
         while time.monotonic()<end:
-            if state().get('stage')=='download' and state().get('status')=='running': break
+            if state().get('stage')=='download' and state().get('status')=='running' and state().get('live_mbit',0)>0: break
             time.sleep(.02)
-        else: raise AssertionError('download never started')
+        else: raise AssertionError('download did not publish a live speed sample')
         (runtime/'cancel').touch(); assert p.wait(10)!=0 and state()['status']=='cancelled'
     finally:
         if p.poll() is None:p.kill();p.wait()
-    print('PASS: cancellation')
+    print('PASS: real live speed sample before completion and cancellation')
+    (runtime/'cancel').unlink()
+    (runtime/'status.json').unlink()
+    # The launch RPC must return before a deliberately slow transfer finishes.
+    args=command('direct')
+    proc=subprocess.run([args[0],'--detach',*args[1:]],env=env,timeout=3)
+    assert proc.returncode==0
+    end=time.monotonic()+10
+    while time.monotonic()<end:
+        try:
+            s=state()
+            if s.get('stage')=='download' and s.get('status')=='running' and s.get('live_mbit',0)>0: break
+        except FileNotFoundError: pass
+        time.sleep(.05)
+    else: raise AssertionError('detached worker did not publish live samples')
+    (runtime/'cancel').touch()
+    end=time.monotonic()+10
+    while time.monotonic()<end:
+        if state().get('status')=='cancelled':break
+        time.sleep(.05)
+    else: raise AssertionError('detached worker did not cancel')
+    print('PASS: detached launch returns immediately; live progress and cancellation')
     for server in (direct,vpn,socks):server.shutdown();server.server_close()

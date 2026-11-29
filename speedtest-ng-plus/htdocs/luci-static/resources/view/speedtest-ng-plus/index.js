@@ -1,7 +1,6 @@
 'use strict';
 'require view';
 'require fs';
-'require poll';
 'require ui';
 'require uci';
 
@@ -39,7 +38,12 @@ return view.extend({
         const scale=el('div',{'class':'st-vector-scale','aria-hidden':'true'},ticks);
         const vectorBox=el('div',{'class':'st-vector-box'},[arc,scale]);
         const connectionNotice=el('div',{'role':'status','style':'margin:8px 0;color:var(--error-color,#d66)'},'');
-        let pending=false, unknown=false, inFlight=null, historyDirty=false;
+        let pending=false, unknown=false, inFlight=null, historyDirty=false, pendingAction='', root=null, timer=0;
+        const browserLog=[]; const logText=el('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},'');
+        let routerLog='',lastLogged='';
+        function diagnostic(source,message){const key=source+': '+message;if(key===lastLogged)return;lastLogged=key;browserLog.push(new Date().toISOString()+' ['+source+'] '+message);if(browserLog.length>60)browserLog.shift();renderLog();}
+        function renderLog(){text(logText,[routerLog,browserLog.join('\n')].filter(Boolean).join('\n')||tr('No errors recorded','Ошибок нет'));}
+        async function loadLogs(){try{const r=await call(['logs']);routerLog=typeof r.log==='string'?r.log:'';renderLog();}catch(e){diagnostic('logs',e.message);}}
         const stage=el('div',{'style':'opacity:.75;margin:4px 0'},tr('Ready','Готов к тесту'));
         const route=el('div',{'style':'overflow-wrap:anywhere;opacity:.85'},'—');
         const rows=[['download_mbit',tr('Download','Загрузка'),'Mbit/s'],['upload_mbit',tr('Upload','Отдача'),'Mbit/s'],['ping_ms',tr('HTTP latency','HTTP-задержка'),'ms'],['jitter_ms',tr('Jitter','Джиттер'),'ms'],['failed_probes',tr('Failed HTTP probes','Ошибки HTTP-проб'),'']];
@@ -51,13 +55,13 @@ return view.extend({
         // automatically; read actual backend state before unlocking the controls.
         async function command(action){
             if(pending||(action==='start'&&(busy||unknown)))return;
-            pending=true;syncButtons();text(error,'');
-            if(action==='start')historyDirty=true;
+            pending=true;pendingAction=action;syncButtons();text(error,'');
+            if(action==='start'){historyDirty=true;show({busy:true,state:{mode:selected,status:'running',stage:'route',live_mbit:0}});clearTimeout(timer);schedule();}
             try {
                 if(inFlight)await inFlight;
                 await call(action==='start'?[action,selected]:[action]);
-            } catch(e) {unknown=true;text(connectionNotice,tr('Request interrupted; checking test state. ','Запрос прерван; проверяем состояние теста. ')+e.message);}
-            finally {pending=false;syncButtons();await refresh();}
+            } catch(e) {unknown=true;diagnostic(action,e.message);text(connectionNotice,tr('Request interrupted; checking test state. ','Запрос прерван; проверяем состояние теста. ')+e.message);}
+            finally {pending=false;pendingAction='';syncButtons();await refresh();}
         }
         const table=el('div',{'class':'table'});
         function historyView(){
@@ -69,23 +73,24 @@ return view.extend({
         let frame=0, displayed=0, target=-1, gaugeMax=500, lastFrame=0;
         const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
         function drawGauge(v){displayed=v;for(let y=0;y<cells.length;y++){const parts=vector(v,gaugeMax,y);cells[y].forEach((n,i)=>{if(n.textContent!==parts[i])text(n,parts[i]);});}text(speed,v.toFixed(2));}
-        function animateGauge(v,max){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now(),duration=550;lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=32){drawGauge(from+(v-from)*(1-Math.pow(1-p,3)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
-        function show(s){busy=!!s.busy;const r=s.state||{};let v=Number(r.live_mbit)||0;if(!busy&&r.status==='done')v=Number(r.download_mbit)||0;const peak=Math.max(v,Number(r.download_mbit)||0,Number(r.upload_mbit)||0);const max=Math.max(500,Math.ceil(peak/250)*250,busy?gaugeMax:500);animateGauge(v,max);text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(stageNames[r.stage]||tr('Ready','Готов'))+(r.status==='cancelled'?' · '+tr('Cancelled','Отменено'):r.status==='error'?' · '+tr('Failed','Ошибка'):''));text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');metrics.forEach(x=>text(x.n,x.k==='failed_probes'?(typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—'):fmt(r[x.k],x.unit)));if(r.error||r.warning)text(error,r.error||r.warning);else if(r.status==='running'||r.status==='done')text(error,'');syncButtons();}
+        function animateGauge(v,max){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now(),duration=240;lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=32){drawGauge(from+(v-from)*(1-Math.pow(1-p,3)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
+        function show(s){busy=!!s.busy;const r=s.state||{};let v=Number(r.live_mbit)||0;if(!busy&&r.status==='done')v=Number(r.download_mbit)||0;const peak=Math.max(v,Number(r.download_mbit)||0,Number(r.upload_mbit)||0);const max=Math.max(500,Math.ceil(peak/250)*250,busy?gaugeMax:500);animateGauge(v,max);text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(stageNames[r.stage]||tr('Ready','Готов'))+(r.status==='cancelled'?' · '+tr('Cancelled','Отменено'):r.status==='error'?' · '+tr('Failed','Ошибка'):''));text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');metrics.forEach(x=>text(x.n,x.k==='failed_probes'?(typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—'):fmt(r[x.k],x.unit)));if(r.error||r.warning){text(error,r.error||r.warning);diagnostic(r.stage||'engine',r.error||r.warning);}else if(r.status==='running'||r.status==='done')text(error,'');syncButtons();}
         function refresh(){
-            if(pending)return Promise.resolve();
             if(inFlight)return inFlight;
             inFlight=call(['status']).then(async s=>{
                 if(typeof s.busy!=='boolean')throw new Error('Invalid test state');
-                const was=busy;unknown=false;text(connectionNotice,'');lastState=s;show(s);
+                const was=busy;unknown=false;text(connectionNotice,'');lastState=s;
+                if(!(pendingAction==='start'&&!s.busy))show(s);
                 if(was||busy)historyDirty=true;
-                if(!busy&&historyDirty){
-                    try{lastHistory=await call(['history']);historyView();historyDirty=false;}
-                    catch(e){text(connectionNotice,tr('History refresh failed. ','История временно недоступна. ')+e.message);}
+                if(!busy&&!pending&&historyDirty){
+                    try{lastHistory=await call(['history']);historyView();historyDirty=false;if(currentTab==='logs')await loadLogs();}
+                    catch(e){diagnostic('history',e.message);text(connectionNotice,tr('History refresh failed. ','История временно недоступна. ')+e.message);}
                 }
-            }).catch(e=>{unknown=true;syncButtons();text(connectionNotice,tr('Connection interrupted; retrying… ','Связь прервана; повторяем запрос… ')+e.message);})
+            }).catch(e=>{unknown=true;diagnostic('status',e.message);syncButtons();text(connectionNotice,tr('Connection interrupted; retrying… ','Связь прервана; повторяем запрос… ')+e.message);})
             .finally(()=>{inFlight=null;});
             return inFlight;
         }
+        function schedule(){clearTimeout(timer);if(!root||!root.isConnected)return;timer=setTimeout(async()=>{if(!root.isConnected)return;await refresh();schedule();},document.hidden?3000:(busy||pending||unknown?250:2000));}
         const test=el('div',{},[el('div',{'class':'st-controls'},modes),el('section',{'class':'cbi-section st-box'},[el('div',{'class':'st-layout'},[el('div',{'style':'text-align:center;min-width:0;padding:12px'},[stage,speed,unit,vectorBox]),el('div',{},metrics.map(x=>x.row))]),el('div',{'class':'st-controls'},[start,stop]),el('div',{'class':'st-meta'},[el('strong',{},tr('Endpoint / route','Сервер / маршрут')),route])])]);
         const htitle=el('h3',{},tr('History','История'));
         const exportBtn=button(tr('Export JSON','Экспорт JSON'),()=>{const a=document.createElement('a'), url=URL.createObjectURL(new Blob([JSON.stringify(lastHistory,null,2)],{type:'application/json'}));a.href=url;a.download='speedtest-ng-plus.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
@@ -101,10 +106,12 @@ return view.extend({
         // Credentials are saved only in UCI; never included in history or command arguments.
         const field=(label,input)=>el('div',{'class':'st-metric'},[el('label',{},label),input]);
         settings.append(field(tr('Engine','Движок'),engine),field(tr('HTTPS endpoint / LibreSpeed backend URL','HTTPS-адрес / backend LibreSpeed'),base),field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass),button(tr('Save','Сохранить'),()=>{if(busy||pending||unknown){text(error,tr('Stop the test first','Сначала останови тест'));return;}if(!base.value.startsWith('https://')||!port.checkValidity()){text(error,'Invalid endpoint / port');return;}call(['settings',engine.value,base.value,port.value,user.value,pass.value]).then(()=>text(error,tr('Saved','Сохранено'))).catch(e=>text(error,e.message));},true));
-        const tabs=['test','history','settings'].map((t,i)=>button([tr('Speed test','Тест скорости'),tr('History','История'),tr('Settings','Настройки')][i],()=>{currentTab=t;test.style.display=t==='test'?'':'none';settings.style.display=t==='settings'?'':'none';historyBlock.style.display=t==='settings'?'none':'';tabs.forEach((b,j)=>b.className='cbi-button '+(j===i?'cbi-button-action':'cbi-button-neutral'));historyView();},i===0));
+        const logs=el('section',{'class':'cbi-section','style':'display:none'},[el('h3',{},tr('Error log','Журнал ошибок')),el('p',{},tr('Router errors (until reboot) and browser errors (this session).','Ошибки роутера до перезагрузки и ошибки текущей сессии браузера.')),button(tr('Refresh','Обновить'),loadLogs),logText]);
+        const tabs=['test','history','settings','logs'].map((t,i)=>button([tr('Speed test','Тест скорости'),tr('History','История'),tr('Settings','Настройки'),tr('Errors','Ошибки')][i],()=>{currentTab=t;test.style.display=t==='test'?'':'none';settings.style.display=t==='settings'?'':'none';logs.style.display=t==='logs'?'':'none';historyBlock.style.display=t==='test'||t==='history'?'':'none';if(t==='logs')loadLogs();tabs.forEach((b,j)=>b.className='cbi-button '+(j===i?'cbi-button-action':'cbi-button-neutral'));historyView();},i===0));
         const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}.st-vector-number{font-size:clamp(2rem,5vw,3rem);font-weight:600;line-height:1.15;letter-spacing:-.045em;font-variant-numeric:tabular-nums}.st-vector-unit{opacity:.65;font-size:.8rem;margin:4px 0 20px}.st-vector-box{container-type:inline-size;width:100%;max-width:440px;margin:0 auto;padding-bottom:12px}.st-vector-grid{font-family:monospace;font-size:clamp(5px,1vw,12px);font-size:clamp(5px,2.5cqw,12px);line-height:1;letter-spacing:0;width:60ch;margin:auto;white-space:pre;font-weight:600;text-align:left}.st-vector-row{height:1em;white-space:pre}.st-vector-fill{color:var(--primary-color,#729fcb)}.st-vector-head{color:inherit}.st-vector-track{opacity:.19}.st-vector-scale{display:flex;justify-content:space-between;opacity:.65;font-size:.72rem;font-variant-numeric:tabular-nums;margin:10px auto 0;width:92%}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');
-        show(lastState);historyView();poll.add(refresh,1);
-        return el('div',{},[style,el('h2',{},'Speedtest NG+'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),connectionNotice,error,test,historyBlock,settings]);
+        show(lastState);historyView();renderLog();
+        root=el('div',{},[style,el('h2',{},'Speedtest NG+'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),connectionNotice,error,test,historyBlock,settings,logs]);
+        timer=setTimeout(schedule,0);return root;
     },
     handleSaveApply:null,handleSave:null,handleReset:null
 });

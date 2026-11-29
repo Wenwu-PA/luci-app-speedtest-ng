@@ -6,7 +6,7 @@ D=/var/run/speedtest-ng-plus
 H=/etc/speedtest-ng-plus-history.json
 mkdir -p "$D"
 chmod 700 "$D"
-err() { printf '{"error":"%s"}\n' "$1"; exit 1; }
+err() { if [ -f "$D/errors.log" ] && [ "$(wc -c < "$D/errors.log")" -gt 16384 ]; then : > "$D/errors.log"; fi; printf '%s [helper] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" >> "$D/errors.log"; printf '{"error":"%s"}\n' "$1"; exit 1; }
 get() { uci -q get "speedtest-ng-plus.main.$1" || :; }
 case "${1:-}" in
  status)
@@ -19,6 +19,9 @@ case "${1:-}" in
      else cat "$D/status.json"; fi
    else printf '{}'; fi
    printf '}\n'
+   ;;
+ logs)
+   STNG_LOG=$({ [ ! -f "$D/errors.log" ] || tail -n 100 "$D/errors.log"; [ ! -f "$D/engine.log" ] || tail -n 100 "$D/engine.log"; } | sort | tail -n 100) ucode -e 'printf("%J\n", { log: getenv("STNG_LOG") || "" });'
    ;;
  history)
    if [ -s "$H" ]; then cat "$H"; else printf '[]\n'; fi
@@ -69,8 +72,10 @@ case "${1:-}" in
    mv "$D/status.new" "$D/status.json"
    if [ -n "$user" ]; then SPEEDTEST_PROXY_AUTH="$user:$password"; else SPEEDTEST_PROXY_AUTH=; fi
    export SPEEDTEST_PROXY_AUTH
-   # Inherit lock fd; stdout/stderr closed so RPC returns immediately.
-   /usr/bin/speedtest-ng-plus "$mode" "$backend" "$base" "$port" "$D" "$H" </dev/null >"$D/engine.log" 2>&1 &
+   # Keep bounded diagnostics in tmpfs; detached worker retains lock fd 9.
+   if [ -f "$D/engine.log" ]; then tail -n 100 "$D/engine.log" > "$D/engine.new"; mv "$D/engine.new" "$D/engine.log"; fi
+   if [ -f "$D/errors.log" ]; then tail -n 100 "$D/errors.log" > "$D/errors.new"; mv "$D/errors.new" "$D/errors.log"; fi
+   /usr/bin/speedtest-ng-plus --detach "$mode" "$backend" "$base" "$port" "$D" "$H" </dev/null >>"$D/engine.log" 2>&1 || err 'Unable to start detached test worker'
    printf '{"ok":true}\n'
    ;;
  *) err 'Unknown action';;
