@@ -30,22 +30,7 @@ mkdir -p "$work/sdk"; tar --zstd -xf "$archive" -C "$work/sdk" --strip-component
 cd "$work/sdk"
 # SDK 24.10 uses a plain base definition; 25.12 uses --root=package.
 # Parse the name after options; keep all SDK flags and revision suffixes.
-feed_rows() {
-  awk -v wanted="$1" '
-    $1 ~ /^src-/ {
-      i=2
-      while (i<=NF && $i ~ /^--/) i++
-      if (i+1<=NF && (wanted=="" ? ($i=="base" || $i=="packages" || $i=="luci") : $i==wanted)) print
-    }' "$2"
-}
-feed_spec() {
-  awk -v wanted="$1" '
-    $1 ~ /^src-/ {
-      i=2
-      while (i<=NF && $i ~ /^--/) i++
-      if ($i==wanted) { print $(i+1); exit }
-    }' "$2"
-}
+source "$source_dir/sdk-feeds.sh"
 feed_rows "" feeds.conf.default > "$work/feeds.original"
 sed \
   -e 's|https://git.openwrt.org/openwrt/openwrt.git|https://github.com/openwrt/openwrt.git|' \
@@ -61,15 +46,15 @@ for feed in base packages luci; do
     cp "$work/feeds.$source" feeds.conf
     echo "Updating $feed using $source"
     if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1 ./scripts/feeds update "$feed" &&
-       [[ -d feeds/$feed/.git && -s feeds/$feed.index ]] &&
-       git -C "feeds/$feed" rev-parse --verify HEAD >/dev/null; then
-      if [[ "$spec" != *^* ]] || [[ $(git -C "feeds/$feed" rev-parse HEAD) == "$(git -C "feeds/$feed" rev-parse --verify "${spec##*^}^{commit}" 2>/dev/null)" ]]; then
+       checkout=$(feed_checkout "$feed") &&
+       git -C "$checkout" rev-parse --verify HEAD >/dev/null; then
+      if [[ "$spec" != *^* ]] || [[ $(git -C "$checkout" rev-parse HEAD) == "$(git -C "$checkout" rev-parse --verify "${spec##*^}^{commit}" 2>/dev/null)" ]]; then
         ready=true
         break
       fi
     fi
     echo "Feed $feed incomplete ($source); trying alternate upstream" >&2
-    rm -rf -- "feeds/$feed" "feeds/$feed.tmp"
+    rm -rf -- "feeds/$feed" "feeds/${feed}_root" "feeds/$feed.tmp"
     rm -f -- "feeds/$feed.index" "feeds/$feed.targetindex"
     sleep 2
   done

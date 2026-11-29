@@ -29,3 +29,5 @@ Upload uses Expect: 100-continue with a bounded 250 ms wait. A confirmed 413 or 
 Build fix: retain the SDK base feed (ucode, libnl-tiny and other core dependencies). Failed builds retain the SDK for diagnosis and write a complete log under $XDG_CACHE_HOME/speedtest-ng-plus (default ~/.cache/speedtest-ng-plus). JOBS can override the installer parallelism.
 
 SDK feed compatibility: the build parser preserves optional feed flags such as --root=package in OpenWrt 25.12 and alternates official GitHub mirrors with the SDK's original upstream on download failure. Revision suffixes are unchanged. Builds may still fail if both upstreams are unreachable.
+
+SDK feed validation uses Git's checkout root rather than assuming .git lives at the feed path. Both the legacy checkout and the 25.12 base_root/package symlink are covered by an offline regression test.

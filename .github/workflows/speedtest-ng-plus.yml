@@ -33,7 +33,8 @@ jobs:
           sh -n root/usr/share/speedtest-ng-plus/helper
           sh -n root/usr/share/speedtest-ng-plus/setup-forkop
           sh -n root/usr/share/speedtest-ng-plus/check-routes
-          bash -n build.sh update-router.sh
+          bash -n build.sh update-router.sh sdk-feeds.sh tests/feed-layout.sh
+          bash tests/feed-layout.sh
       - name: Build package
         run: bash speedtest-ng-plus/build.sh '${{ matrix.format }}'
       - uses: actions/upload-artifact@v4
