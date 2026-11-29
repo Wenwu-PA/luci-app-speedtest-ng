@@ -119,13 +119,17 @@ with tempfile.TemporaryDirectory() as tmp:
     print('PASS: unavailable proxy fails closed')
     direct.rate_limit=True
     assert run('direct')!=0 and 'HTTP 429' in state()['error'],state()
-    until=int((runtime/'cooldown').read_text())
+    until=int((runtime/'cooldown-custom').read_text())
     assert until>=int(time.time())+178
     before=direct.get_count
     assert run('direct')!=0 and 'HTTP 429' in state()['error']
     assert direct.get_count==before, 'cooldown must prevent any HTTP requests'
     assert run('vpn')!=0 and 'HTTP 429' in state()['error']
-    (runtime/'cooldown').unlink()
+    (runtime/'cooldown-custom').unlink()
+    # A different provider's cooldown must not prevent a local/custom endpoint.
+    (runtime/'cooldown-cloudflare').write_text(str(int(time.time())+180))
+    assert run('direct','librespeed')==0, state()
+    (runtime/'cooldown-cloudflare').unlink()
     direct.rate_limit=False
     print('PASS: HTTP 429 respects Retry-After and stops requests across routes')
     direct.slow=True

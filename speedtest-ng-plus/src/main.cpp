@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <cctype>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -35,14 +36,41 @@ static void num(json_object *o,const char *k,double v){json_object_object_add(o,
 static void save(const string &path,json_object *o){string tmp=path+".new"; if(json_object_to_file_ext(tmp.c_str(),o,JSON_C_TO_STRING_PLAIN)!=0)throw runtime_error("Cannot write state"); if(rename(tmp.c_str(),path.c_str())) {unlink(tmp.c_str());throw runtime_error("Cannot replace state");}}
 static void publish(){save(dir+"/status.json",state);}
 struct RateLimited : runtime_error { using runtime_error::runtime_error; };
-static long long cooldown_remaining(){
- long long until=0;ifstream f(dir+"/cooldown");f>>until;
+// The same operator's endpoints share a cooldown across DIRECT and VPN.
+static bool automatic_selection=false;
+static string cooldown_key(const string &url){
+ const auto end=url.find('/',8);
+ string host=url.substr(8,end==string::npos?string::npos:end-8);
+ transform(host.begin(),host.end(),host.begin(),[](unsigned char ch){return static_cast<char>(tolower(ch));});
+ if(host=="speed.cloudflare.com")return "cloudflare";
+ if(host=="fast.kabi.tk")return "kabi";
+ if(host=="finew.openspeed.org")return "dhig";
+ if(host=="speedtest.kamilszczepanski.com")return "inea";
+ if(host=="speedtest.cesnet.cz")return "cesnet";
+ if(host=="librespeed.turris.cz")return "turris";
+ if(host=="spd-rudp.hostkey.ru")return "hostkey";
+ auto suffix=[&](const string &s){return host.size()>s.size()&&host.compare(host.size()-s.size(),s.size(),s)==0;};
+ if(suffix(".speedtest.clouvider.net"))return "clouvider";
+ if(suffix(".sharktech.net"))return "sharktech";
+ if(suffix(".backend.librespeed.org"))return "librespeed";
+ return "custom";
+}
+static long long remaining_file(const string &name){
+ long long until=0;ifstream f(dir+"/"+name);f>>until;
  const auto now=static_cast<long long>(time(nullptr));
  return until>now?until-now:0;
+}
+static long long cooldown_remaining(){
+ return max(remaining_file("cooldown"),remaining_file("cooldown-"+(backend=="auto"?string("auto"):cooldown_key(base))));
 }
 static void check_cooldown(){
  const auto left=cooldown_remaining();
  if(left>0)throw RateLimited("HTTP 429: server rate limit; retry after "+to_string(left)+" seconds");
+}
+static void save_cooldown(const string &key,long long until){
+ const string path=dir+"/cooldown-"+key,tmp=path+".new";
+ {ofstream f(tmp);f<<until<<"\n";f.close();if(!f)throw RateLimited("HTTP 429: rate limit; unable to save cooldown");}
+ if(rename(tmp.c_str(),path.c_str())!=0)throw RateLimited("HTTP 429: rate limit; unable to save cooldown");
 }
 static void check_rate_limit(CURL *h,long code){
  if(code!=429)return;
@@ -50,9 +78,8 @@ static void check_rate_limit(CURL *h,long code){
  const auto now=static_cast<long long>(time(nullptr));
  const long long delay=max(120LL,static_cast<long long>(retry));
  const long long until=now+min(delay,numeric_limits<long long>::max()-now);
- const string tmp=dir+"/cooldown.new",path=dir+"/cooldown";
- {ofstream f(tmp);f<<until<<"\n";f.close();if(!f)throw RateLimited("HTTP 429: rate limit; unable to save cooldown");}
- if(rename(tmp.c_str(),path.c_str())!=0)throw RateLimited("HTTP 429: rate limit; unable to save cooldown");
+ save_cooldown(cooldown_key(base),until);
+ if(automatic_selection)save_cooldown("auto",until);
  throw RateLimited("HTTP 429: server rate limit; retry after "+to_string(delay)+" seconds");
 }
 static bool cancelled(){return access((dir+"/cancel").c_str(),F_OK)==0;}
@@ -197,8 +224,8 @@ static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connec
 // Choose a reachable endpoint without changing any global routing.
 static void auto_endpoint(const string &selected){
  // Cloudflare was reachable on both routes in previous measurements. Try it first.
- const vector<pair<string,string>> candidates={{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://spd-rudp.hostkey.ru"},{"librespeed","https://spd-rudp.hostkey.ru/backend"}};
- for(const auto &candidate:candidates){backend=candidate.first;base=candidate.second;bool ok=true;
+ const vector<pair<string,string>> candidates={{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://fast.kabi.tk"},{"librespeed","https://lt1.backend.librespeed.org"},{"librespeed","https://speedtest.kamilszczepanski.com"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://finew.openspeed.org/backend437"},{"librespeed","https://de4.backend.librespeed.org"}};
+ for(const auto &candidate:candidates){backend=candidate.first;base=candidate.second;if(cooldown_remaining()>0)continue;bool ok=true;
   vector<string> routes=selected=="compare"?vector<string>{"direct","vpn"}:vector<string>{selected};
   for(const auto &m:routes){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"server",base);put(state,"status","running");phase("route");try{exit_ip();request(bust(backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php"));}catch(const RateLimited &){throw;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}}
   if(ok)return;
@@ -215,12 +242,12 @@ static int detach_worker(){
  while(auto *e=readdir(fds)){char *end=nullptr;long n=strtol(e->d_name,&end,10);if(end&&*end==0&&n>2&&n!=9&&n!=own)close(static_cast<int>(n));}
  closedir(fds);return 0;
 }
-int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";if(detach){--argc;++argv;}if(argc==2&&string(argv[1])=="--selftest"){if(median({1,5,3,7})!=4||jitter({10,12,16})!=3||value_line("a=1\nip=foo\n","ip=")!="foo")return 1;cout<<"selftest OK\n";return 0;}
+int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";if(detach){--argc;++argv;}if(argc==2&&string(argv[1])=="--selftest"){if(cooldown_key("https://fra.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://ams.speedtest.clouvider.net/backend")!="clouvider"||cooldown_key("https://speed.cloudflare.com")!="cloudflare"||cooldown_key("https://speedtest.cesnet.cz/backend")!="cesnet"||median({1,5,3,7})!=4||jitter({10,12,16})!=3||value_line("a=1\nip=foo\n","ip=")!="foo")return 1;cout<<"selftest OK\n";return 0;}
  if(argc!=7){cerr<<"usage: speedtest-ng-plus MODE BACKEND HTTPS_BASE PORT RUNTIME HISTORY\n";return 2;}string selected=argv[1];backend=argv[2];base=argv[3];string port=argv[4];dir=argv[5];history=argv[6];if(const char *a=getenv("SPEEDTEST_PROXY_AUTH"))auth=a;while(!base.empty()&&base.back()=='/')base.pop_back();if((selected!="direct"&&selected!="vpn"&&selected!="compare")||(backend!="cloudflare"&&backend!="librespeed"&&backend!="auto")||base.rfind("https://",0)!=0||base.find_first_of("?#@\r\n\t ")!=string::npos||port.empty()||port.find_first_not_of("0123456789")!=string::npos||port.size()>5||stoi(port)<1||stoi(port)>65535)return 2;proxy="socks5h://127.0.0.1:"+port;
  if(const char *d=getenv("SPEEDTEST_DIRECT_PORT")){string v=d;if(v.empty()||v.size()>5||v.find_first_not_of("0123456789")!=string::npos||stoi(v)<1||stoi(v)>65535)return 2;direct_proxy="socks5h://127.0.0.1:"+v;}
  umask(0077);if(detach){int r=detach_worker();if(r!=0)return r>0?0:2;}curl_global_init(CURL_GLOBAL_DEFAULT);int rc=0;
  try {
-  mode=selected;stage="route";check_cooldown();
+  mode=selected;stage="route";automatic_selection=backend=="auto";check_cooldown();
   if(backend=="auto")auto_endpoint(selected);
   if(selected=="compare"){
    string a,b,directError;

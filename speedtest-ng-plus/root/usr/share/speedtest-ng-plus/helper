@@ -9,11 +9,33 @@ chmod 700 "$D"
 err() { if [ -f "$D/errors.log" ] && [ "$(wc -c < "$D/errors.log")" -gt 16384 ]; then : > "$D/errors.log"; fi; printf '%s [helper] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" >> "$D/errors.log"; printf '{"error":"%s"}\n' "$1"; exit 1; }
 get() { uci -q get "speedtest-ng-plus.main.$1" || :; }
 cooldown() {
-   until=0
-   if [ -s "$D/cooldown" ]; then read -r until < "$D/cooldown" || until=0; fi
-   case "$until" in ''|*[!0-9]*) until=0;; esac
-   now=$(date +%s)
-   if [ "$until" -gt "$now" ]; then echo "$((until-now))"; else echo 0; fi
+   backend=$(get backend)
+   address=$(get base)
+   host=${address#https://}
+   host=${host%%/*}
+   host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+   case "$host" in
+     speed.cloudflare.com) key=cloudflare;;
+     fast.kabi.tk) key=kabi;;
+     finew.openspeed.org) key=dhig;;
+     speedtest.kamilszczepanski.com) key=inea;;
+     speedtest.cesnet.cz) key=cesnet;;
+     librespeed.turris.cz) key=turris;;
+     spd-rudp.hostkey.ru) key=hostkey;;
+     *.speedtest.clouvider.net) key=clouvider;;
+     *.sharktech.net) key=sharktech;;
+     *.backend.librespeed.org) key=librespeed;;
+     *) key=custom;;
+   esac
+   [ "$backend" != auto ] || key=auto
+   max=0; now=$(date +%s)
+   for file in "$D/cooldown" "$D/cooldown-$key"; do
+     until=0
+     if [ -s "$file" ]; then read -r until < "$file" || until=0; fi
+     case "$until" in ''|*[!0-9]*) until=0;; esac
+     if [ "$until" -gt "$max" ]; then max=$until; fi
+   done
+   if [ "$max" -gt "$now" ]; then echo "$((max-now))"; else echo 0; fi
 }
 case "${1:-}" in
  status)

@@ -11,7 +11,7 @@ Speedtest by Wenwu is a fork of [Speedtest NG](https://github.com/vad-b/luci-app
 - Independent DIRECT and VPN measurements through local Forkop routes.
 - Native C++17 engine with libcurl and json-c.
 - Four concurrent HTTPS upload streams, single-connection download.
-- Cloudflare and LibreSpeed, with automatic endpoint selection.
+- Cloudflare and nine public LibreSpeed endpoints, manual/custom server selection, automatic endpoint selection, and per-operator rate-limit handling.
 - Animated six-row Vector ASCII gauge, automatic return to zero after a test, native LuCI themes, Russian and English UI.
 - HTTP latency, jitter, failed probes, external IP, bounded history and JSON export.
 - Bounded diagnostic journal in RAM. No resident measurement process.
