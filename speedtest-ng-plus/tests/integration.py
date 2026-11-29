@@ -9,16 +9,19 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         self.server.get_count+=1
-        if self.server.rate_limit and self.path.startswith('/__down?bytes=50000000'):
+        if self.server.rate_limit and self.path.startswith(('/__down?bytes=50000000','/__down?bytes=4000000')):
             self.send_response(429); self.send_header('Retry-After','180'); self.send_header('Content-Length','0'); self.end_headers(); return
         if self.path.startswith('/cdn-cgi/trace'):
             self.respond(f'ip={self.server.ip}\ncolo=TEST\n'.encode())
         elif self.path.startswith('/getIP.php'):
             self.respond(json.dumps({'processedString':self.server.ip+' - Test ISP'}).encode())
-        elif self.path.startswith('/__down?bytes=50000000') or self.path.startswith('/garbage.php'):
-            self.send_response(200); self.send_header('Content-Length','50000000'); self.end_headers()
+        elif self.path.startswith(('/__down?bytes=50000000','/__down?bytes=4000000','/garbage.php')):
+            probe=self.path.startswith(('/__down?bytes=4000000','/garbage.php?ckSize=4&'))
+            size=4000000 if probe else 50000000
+            if probe and getattr(self.server,'slow_probe',False): time.sleep(.6)
+            self.send_response(200); self.send_header('Content-Length',str(size)); self.end_headers()
             try:
-                buf=b'x'*65536; rem=50000000
+                buf=b'x'*65536; rem=size
                 while rem:
                     n=min(rem,len(buf)); self.wfile.write(buf[:n]); rem-=n
                     if self.server.slow: time.sleep(.005)
@@ -31,7 +34,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         try:
             rem=int(self.headers['Content-Length'])
             # Make overlapping requests observable, without changing their bytes.
-            time.sleep(.03)
+            time.sleep(.6 if rem==2000000 and getattr(self.server,'slow_probe',False) else .03)
             while rem:
                 b=self.rfile.read(min(rem,65536))
                 if not b: break
@@ -145,6 +148,15 @@ with tempfile.TemporaryDirectory() as tmp:
     auto_socks.target=vpn.server_port
     auto_socks.targets={'speed.cloudflare.com':direct.server_port,'fast.kabi.tk':vpn.server_port}
     start(auto_socks);env['SPEEDTEST_DIRECT_PORT']=str(auto_socks.server_address[1])
+    direct.slow_probe=True
+    assert run('direct','auto')==0,state()
+    assert state()['server']=='https://fast.kabi.tk',state()
+    direct.slow_probe=False
+    vpn.slow_probe=True
+    assert run('direct','auto')==0,state()
+    assert state()['server']=='https://speed.cloudflare.com',state()
+    vpn.slow_probe=False
+    print('PASS: auto selection ranks real throughput in both directions, not catalog order')
     direct.rate_limit=True
     (runtime/'cooldown').write_text(str(int(time.time())+180))
     (runtime/'cooldown-auto').write_text(str(int(time.time())+180))
