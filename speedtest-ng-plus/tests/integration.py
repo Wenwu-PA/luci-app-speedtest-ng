@@ -8,6 +8,9 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
     def respond(self, body=b''):
         self.send_response(200); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
+        self.server.get_count+=1
+        if self.server.rate_limit and self.path.startswith('/__down?bytes=50000000'):
+            self.send_response(429); self.send_header('Retry-After','180'); self.send_header('Content-Length','0'); self.end_headers(); return
         if self.path.startswith('/cdn-cgi/trace'):
             self.respond(f'ip={self.server.ip}\ncolo=TEST\n'.encode())
         elif self.path.startswith('/getIP.php'):
@@ -76,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
-        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
+        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
     direct=endpoint('198.51.100.10'); vpn=endpoint('203.0.113.20'); socks=Relay(('127.0.0.1',0),Socks);socks.target=vpn.server_port;start(socks)
     runtime=d/'run';runtime.mkdir(); history=d/'history.json'; env={**os.environ,'SSL_CERT_FILE':str(cert)}
     def command(mode,engine='cloudflare',port=None):return [BIN,mode,engine,f'https://localhost:{direct.server_port}',str(port or socks.server_address[1]),str(runtime),str(history)]
@@ -114,6 +117,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run('vpn',port=unavailable_port)!=0 and state()['status']=='error'
         assert '(curl ' in state()['error'], state()
     print('PASS: unavailable proxy fails closed')
+    direct.rate_limit=True
+    assert run('direct')!=0 and 'HTTP 429' in state()['error'],state()
+    until=int((runtime/'cooldown').read_text())
+    assert until>=int(time.time())+178
+    before=direct.get_count
+    assert run('direct')!=0 and 'HTTP 429' in state()['error']
+    assert direct.get_count==before, 'cooldown must prevent any HTTP requests'
+    assert run('vpn')!=0 and 'HTTP 429' in state()['error']
+    (runtime/'cooldown').unlink()
+    direct.rate_limit=False
+    print('PASS: HTTP 429 respects Retry-After and stops requests across routes')
     direct.slow=True
     p=subprocess.Popen(command('direct'),env=env)
     try:

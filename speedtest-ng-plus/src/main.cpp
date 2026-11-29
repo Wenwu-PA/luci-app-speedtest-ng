@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,6 +34,27 @@ static void put(json_object *o,const char *k,const string &v){json_object_object
 static void num(json_object *o,const char *k,double v){json_object_object_add(o,k,json_object_new_double(v));}
 static void save(const string &path,json_object *o){string tmp=path+".new"; if(json_object_to_file_ext(tmp.c_str(),o,JSON_C_TO_STRING_PLAIN)!=0)throw runtime_error("Cannot write state"); if(rename(tmp.c_str(),path.c_str())) {unlink(tmp.c_str());throw runtime_error("Cannot replace state");}}
 static void publish(){save(dir+"/status.json",state);}
+struct RateLimited : runtime_error { using runtime_error::runtime_error; };
+static long long cooldown_remaining(){
+ long long until=0;ifstream f(dir+"/cooldown");f>>until;
+ const auto now=static_cast<long long>(time(nullptr));
+ return until>now?until-now:0;
+}
+static void check_cooldown(){
+ const auto left=cooldown_remaining();
+ if(left>0)throw RateLimited("HTTP 429: server rate limit; retry after "+to_string(left)+" seconds");
+}
+static void check_rate_limit(CURL *h,long code){
+ if(code!=429)return;
+ curl_off_t retry=0;curl_easy_getinfo(h,CURLINFO_RETRY_AFTER,&retry);
+ const auto now=static_cast<long long>(time(nullptr));
+ const long long delay=max(120LL,static_cast<long long>(retry));
+ const long long until=now+min(delay,numeric_limits<long long>::max()-now);
+ const string tmp=dir+"/cooldown.new",path=dir+"/cooldown";
+ {ofstream f(tmp);f<<until<<"\n";f.close();if(!f)throw RateLimited("HTTP 429: rate limit; unable to save cooldown");}
+ if(rename(tmp.c_str(),path.c_str())!=0)throw RateLimited("HTTP 429: rate limit; unable to save cooldown");
+ throw RateLimited("HTTP 429: server rate limit; retry after "+to_string(delay)+" seconds");
+}
 static bool cancelled(){return access((dir+"/cancel").c_str(),F_OK)==0;}
 static void phase(const string &s){phase_start=Clock::now();phase_bytes=0;stage=s;put(state,"stage",s);num(state,"live_mbit",0);publish();}
 static string stamp(){time_t t=time(nullptr);char b[32];tm m{};gmtime_r(&t,&m);strftime(b,sizeof b,"%Y-%m-%dT%H:%M:%SZ",&m);return b;}
@@ -51,10 +73,11 @@ static void configure_request(CURL *h,Transfer &t,const string &url,curl_off_t u
 }
 static Response request(const string &url,bool capture=false,curl_off_t upload=0,bool measure=false){
  if(cancelled())throw runtime_error("Cancelled");
+ check_cooldown();
  if(!connection)throw runtime_error("curl init failed");
  Transfer t;t.capture=capture;t.measure=measure;t.upload=upload>0;t.remaining=upload;
  auto h=connection;char detail[CURL_ERROR_SIZE]={};configure_request(h,t,url,upload,measure,detail);
- t.start=Clock::now();last=t.start; CURLcode rc=curl_easy_perform(h);if(rc!=CURLE_OK)throw runtime_error(cancelled()?"Cancelled":string(stage)+": "+curl_error(rc,detail));long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);if(code<200||code>=300)throw runtime_error("HTTP "+to_string(code));double seconds=0,ttfb=0;curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&seconds);curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&ttfb);curl_off_t bytes=0;curl_easy_getinfo(h,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);if(upload&&bytes!=upload)throw runtime_error("Incomplete upload");Response r;r.body=move(t.body);r.ms=ttfb*1000;r.bytes=bytes;r.mbit=seconds>0?double(bytes)*8/seconds/1e6:0;return r;
+ t.start=Clock::now();last=t.start; CURLcode rc=curl_easy_perform(h);long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);check_rate_limit(h,code);if(rc!=CURLE_OK)throw runtime_error(cancelled()?"Cancelled":string(stage)+": "+curl_error(rc,detail));if(code<200||code>=300)throw runtime_error("HTTP "+to_string(code));double seconds=0,ttfb=0;curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&seconds);curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&ttfb);curl_off_t bytes=0;curl_easy_getinfo(h,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);if(upload&&bytes!=upload)throw runtime_error("Incomplete upload");Response r;r.body=move(t.body);r.ms=ttfb*1000;r.bytes=bytes;r.mbit=seconds>0?double(bytes)*8/seconds/1e6:0;return r;
 }
 static string bust(const string &u){return u+(u.find('?')==string::npos?"?":"&")+"r="+to_string(Clock::now().time_since_epoch().count());}
 static string value_line(const string &s,const string &key){size_t p=0;while(p<s.size()){auto e=s.find('\n',p);if(e==string::npos)e=s.size();if(s.compare(p,key.size(),key)==0)return s.substr(p+key.size(),e-p-key.size());p=e+1;}return "";}
@@ -136,6 +159,7 @@ static void measure_upload(const string &url){
    for(auto &s:pool.slots)if(s.active&&s.easy==msg->easy_handle){
     auto result=msg->data.result;long code=0;curl_off_t bytes=0;
     curl_easy_getinfo(s.easy,CURLINFO_RESPONSE_CODE,&code);
+    check_rate_limit(s.easy,code);
     curl_easy_getinfo(s.easy,CURLINFO_SIZE_UPLOAD_T,&bytes);
     multi_check(curl_multi_remove_handle(pool.multi,s.easy));s.active=false;--active;
     if(result!=CURLE_OK)throw runtime_error("Upload: "+curl_error(result,s.error));
@@ -163,7 +187,7 @@ static void measure_upload(const string &url){
 }
 static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip=exit_ip();put(state,"exit_ip",ip);publish();
  string ping=backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php";
- phase("latency");vector<double> p;int failed=0;for(int i=0;i<8;i++){try{p.push_back(request(bust(ping)).ms);}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/latency] "<<e.what()<<'\n';++failed;if(failed>=3&&p.empty())throw;}}if(p.size()<3)throw runtime_error("Latency: too few successful HTTPS probes");num(state,"ping_ms",median(p));num(state,"jitter_ms",jitter(p));num(state,"failed_probes",failed);num(state,"probe_count",8);publish();
+ phase("latency");vector<double> p;int failed=0;for(int i=0;i<8;i++){try{p.push_back(request(bust(ping)).ms);}catch(const RateLimited &){throw;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/latency] "<<e.what()<<'\n';++failed;if(failed>=3&&p.empty())throw;}}if(p.size()<3)throw runtime_error("Latency: too few successful HTTPS probes");num(state,"ping_ms",median(p));num(state,"jitter_ms",jitter(p));num(state,"failed_probes",failed);num(state,"probe_count",8);publish();
  string dl=backend=="cloudflare"?base+"/__down?bytes=50000000":base+"/garbage.php?ckSize=50";
  measure_phase("download",dl,0);
  string ul=backend=="cloudflare"?base+"/__up":base+"/empty.php";
@@ -176,7 +200,7 @@ static void auto_endpoint(const string &selected){
  const vector<pair<string,string>> candidates={{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://spd-rudp.hostkey.ru"},{"librespeed","https://spd-rudp.hostkey.ru/backend"}};
  for(const auto &candidate:candidates){backend=candidate.first;base=candidate.second;bool ok=true;
   vector<string> routes=selected=="compare"?vector<string>{"direct","vpn"}:vector<string>{selected};
-  for(const auto &m:routes){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"server",base);put(state,"status","running");phase("route");try{exit_ip();request(bust(backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php"));}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}}
+  for(const auto &m:routes){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"server",base);put(state,"status","running");phase("route");try{exit_ip();request(bust(backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php"));}catch(const RateLimited &){throw;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}}
   if(ok)return;
  }
  throw runtime_error("No reachable HTTPS test endpoint. Check local routes or select a LibreSpeed backend.");
@@ -196,10 +220,11 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
  if(const char *d=getenv("SPEEDTEST_DIRECT_PORT")){string v=d;if(v.empty()||v.size()>5||v.find_first_not_of("0123456789")!=string::npos||stoi(v)<1||stoi(v)>65535)return 2;direct_proxy="socks5h://127.0.0.1:"+v;}
  umask(0077);if(detach){int r=detach_worker();if(r!=0)return r>0?0:2;}curl_global_init(CURL_GLOBAL_DEFAULT);int rc=0;
  try {
+  mode=selected;stage="route";check_cooldown();
   if(backend=="auto")auto_endpoint(selected);
   if(selected=="compare"){
    string a,b,directError;
-   try{a=run("direct");record();}catch(const exception&e){if(cancelled())throw;directError=e.what();put(state,"error",directError);put(state,"status","error");record();publish();}
+   try{a=run("direct");record();}catch(const RateLimited &){throw;}catch(const exception&e){if(cancelled())throw;directError=e.what();put(state,"error",directError);put(state,"status","error");record();publish();}
    b=run("vpn");
    if(!a.empty()&&a==b)put(state,"warning","Same exit IP: VPN route not confirmed");
    else if(!directError.empty())put(state,"warning","DIRECT failed: "+directError+"; VPN route not independently compared");

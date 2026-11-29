@@ -41,7 +41,8 @@ return view.extend({
         const scale=el('div',{'class':'st-vector-scale','aria-hidden':'true'},ticks);
         const vectorBox=el('div',{'class':'st-vector-box'},[arc,scale]);
         const connectionNotice=el('div',{'role':'status','style':'margin:8px 0;color:var(--error-color,#d66)'},'');
-        let pending=false, unknown=false, inFlight=null, historyDirty=false, pendingAction='', root=null, timer=0;
+        let pending=false, unknown=false, inFlight=null, historyDirty=false, pendingAction='', root=null, timer=0, retryAfter=0;
+        const cooldownNotice=el('div',{'role':'status','style':'margin:8px 0;color:var(--error-color,#d66)'},'');
         const browserLog=[]; const logText=el('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto'},'');
         let routerLog='',lastLogged='';
         function diagnostic(source,message){const key=source+': '+message;if(key===lastLogged)return;lastLogged=key;browserLog.push(new Date().toISOString()+' ['+source+'] '+message);if(browserLog.length>60)browserLog.shift();renderLog();}
@@ -57,7 +58,7 @@ return view.extend({
         // A lost RPC response does not mean the test stopped. Never retry a start
         // automatically; read actual backend state before unlocking the controls.
         async function command(action){
-            if(pending||(action==='start'&&(busy||unknown)))return;
+            if(pending||(action==='start'&&(busy||unknown||retryAfter>0)))return;
             pending=true;pendingAction=action;syncButtons();text(error,'');
             if(action==='start'){historyDirty=true;show({busy:true,state:{mode:selected,status:'running',stage:'route',live_mbit:0}});clearTimeout(timer);schedule();}
             try {
@@ -72,7 +73,7 @@ return view.extend({
             const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms'),r.exit_ip||'—'].map(x=>el('div',{'class':'td'},x))));
             table.replaceChildren(header,...items);
         }
-        function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked;stop.disabled=pending||(!busy&&!unknown);}
+        function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked||retryAfter>0;stop.disabled=pending||(!busy&&!unknown);}
         let frame=0, displayed=0, target=-1, gaugeMax=500, lastFrame=0, resetTimer=0, resetGeneration=0;
         const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
         function drawGauge(v){
@@ -116,6 +117,8 @@ return view.extend({
         }
         function show(s){
             const wasBusy=busy;busy=!!s.busy;const r=s.state||{};
+            retryAfter=Math.max(0,Number(s.retry_after)||0);
+            text(cooldownNotice,retryAfter>0?tr('Server rate limit (HTTP 429). New tests paused for ','Сервер ограничил запросы (HTTP 429). Новый тест доступен через ')+retryAfter+tr(' s.',' сек.'):'');
             updateGauge(r,wasBusy);
             text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(r.status==='error'?tr('Failed','Ошибка'):r.status==='cancelled'?tr('Cancelled','Отменено'):(stageNames[r.stage]||tr('Ready','Готов'))));
             text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');
@@ -159,7 +162,7 @@ return view.extend({
         const tabs=['test','history','settings','logs'].map((t,i)=>button([tr('Speed test','Тест скорости'),tr('History','История'),tr('Settings','Настройки'),tr('Errors','Ошибки')][i],()=>{currentTab=t;test.style.display=t==='test'?'':'none';settings.style.display=t==='settings'?'':'none';logs.style.display=t==='logs'?'':'none';historyBlock.style.display=t==='test'||t==='history'?'':'none';if(t==='logs')loadLogs();tabs.forEach((b,j)=>b.className='cbi-button '+(j===i?'cbi-button-action':'cbi-button-neutral'));historyView();},i===0));
         const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}.st-vector-stage{font-size:.8rem;opacity:.72;letter-spacing:.035em;margin:4px 0 10px}.st-vector-number{font-size:clamp(2.5rem,5vw,3.5rem);font-weight:650;line-height:1.05;letter-spacing:-.055em;font-variant-numeric:tabular-nums}.st-vector-unit{opacity:.65;font-size:.8rem;margin:8px 0 24px}.st-vector-box{container-type:inline-size;width:100%;max-width:440px;margin:0 auto;padding-bottom:12px}.st-vector-grid{font-family:monospace;font-size:clamp(5px,1vw,12px);font-size:clamp(5px,2.5cqw,12px);line-height:1;letter-spacing:0;width:60ch;margin:auto;white-space:pre;font-weight:600;text-align:left}.st-vector-row{height:1em;white-space:pre}.st-vector-tail,.st-vector-fill,.st-vector-warm{color:var(--primary-color,#729fcb)}.st-vector-tail{opacity:.48}.st-vector-warm{opacity:.83}.st-vector-head{color:inherit;font-weight:900;text-shadow:0 0 .45em currentColor}.st-vector-track{opacity:.15}.st-vector-scale{display:flex;justify-content:space-between;opacity:.65;font-size:.72rem;font-variant-numeric:tabular-nums;margin:10px auto 0;width:92%;border-top:1px solid var(--border-color,rgba(128,128,128,.22));padding-top:8px}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');
         show(lastState);historyView();renderLog();
-        root=el('div',{},[style,el('h2',{},'Speedtest by Wenwu'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),connectionNotice,error,test,historyBlock,settings,logs]);
+        root=el('div',{},[style,el('h2',{},'Speedtest by Wenwu'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),connectionNotice,cooldownNotice,error,test,historyBlock,settings,logs]);
         timer=setTimeout(schedule,0);return root;
     },
     handleSaveApply:null,handleSave:null,handleReset:null

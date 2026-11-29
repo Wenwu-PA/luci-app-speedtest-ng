@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fsNode = require('node:fs');
 const source = fsNode.readFileSync(__dirname+'/../htdocs/luci-static/resources/view/speedtest-ng-plus/index.js','utf8');
-const nodes=[];let now=0,seq=0,active=false,fail=false,starts=0;
+const nodes=[];let now=0,seq=0,active=false,fail=false,starts=0,retryAfter=0;
 let state={mode:'vpn',status:'done',stage:'done',download_mbit:347.42,upload_mbit:162.9,live_mbit:162.9};
 const timers=new Map(), frames=new Map();
 function later(fn,delay){const id=++seq;timers.set(id,{fn,at:now+delay});return id;}
@@ -23,7 +23,7 @@ function E(tag,attrs,children){const n={tag,attrs,children:Array.isArray(childre
 const rpc={exec:async(_,args)=>{
  let value;
  switch(args[0]){
- case 'status':if(fail)throw Error('XHR timeout');value={busy:active,state};break;
+ case 'status':if(fail)throw Error('XHR timeout');value={busy:active,state,retry_after:retryAfter};break;
  case 'history':value=[{mode:'vpn',download_mbit:347.42,upload_mbit:162.9}];break;
  case 'start':starts++;active=true;state={mode:args[1],status:'running',stage:'download',live_mbit:0};value={ok:true};break;
  case 'stop':active=false;state={...state,status:'cancelled'};value={ok:true};break;
@@ -60,5 +60,7 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  active=false;state={...state,status:'done',stage:'done',upload_mbit:210};await advance(350);
  await btn('Start').attrs.click();state.live_mbit=275;await advance(1600);assert.equal(speed.textContent,'275.00');
  await btn('Stop').attrs.click();await advance(800);assert.equal(speed.textContent,'0.00');
+ retryAfter=120;await advance(2200);assert.ok(btn('Start').disabled);await btn('Start').attrs.click();assert.equal(starts,3);
+ retryAfter=0;await advance(2200);assert.ok(!btn('Start').disabled);
  console.log('PASS: six-row gauge, branding, live samples, RPC timeout, final hold/reset, idle polling, rapid restart, cancellation');
 })().catch(e=>{console.error(e);process.exitCode=1;});
