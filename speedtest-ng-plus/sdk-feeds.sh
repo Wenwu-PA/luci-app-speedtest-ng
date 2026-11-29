@@ -25,3 +25,18 @@ feed_checkout() {
     *) return 1;;
   esac
 }
+
+# Normalize in both directions: release SDKs may already point to GitHub.
+feed_mirrors() {
+  local input=$1 original=$2 github=$3
+  sed \
+    -e 's|https://github.com/openwrt/openwrt.git|https://git.openwrt.org/openwrt/openwrt.git|' \
+    -e 's|https://github.com/openwrt/packages.git|https://git.openwrt.org/feed/packages.git|' \
+    -e 's|https://github.com/openwrt/luci.git|https://git.openwrt.org/project/luci.git|' \
+    "$input" > "$original"
+  sed \
+    -e 's|https://git.openwrt.org/openwrt/openwrt.git|https://github.com/openwrt/openwrt.git|' \
+    -e 's|https://git.openwrt.org/feed/packages.git|https://github.com/openwrt/packages.git|' \
+    -e 's|https://git.openwrt.org/project/luci.git|https://github.com/openwrt/luci.git|' \
+    "$original" > "$github"
+}

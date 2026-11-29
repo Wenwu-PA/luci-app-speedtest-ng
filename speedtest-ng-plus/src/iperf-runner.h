@@ -7,6 +7,7 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <memory>
+#include <sstream>
 
 static const vector<string> iperf_servers={"iperf3://spbst.st.mtsws.net:3333","iperf3://st.spb.ertelecom.ru:5203","iperf3://st.spb.ertelecom.ru:5204","iperf3://st.spb.ertelecom.ru:5206","iperf3://st.spb.ertelecom.ru:5209"};
 static bool known_iperf(const string &url){
@@ -101,7 +102,7 @@ static string start_relay_port(TestProcess &relay){
   if(relay.done()||output.size()>65536)break;
   relay.wait_output(50);
  }
- throw IperfError("iPerf3: DIRECT SOCKS TCP relay failed to start");
+ throw IperfError("iPerf3: DIRECT SOCKS TCP relay failed to start: "+output.substr(0,1024));
 }
 static void iperf_phase(const string &host,const string &port,bool upload,bool streaming,TestProcess *relay){
  phase(upload?"upload":"download");
@@ -143,7 +144,14 @@ static void iperf_phase(const string &host,const string &port,bool upload,bool s
    size_t e;
    while((e=output.find('\n'))!=string::npos){consume(output.substr(0,e));output.erase(0,e+1);}
   }
-  if(relay){(void)relay->read_output();if(relay->done())throw IperfError("iPerf3: DIRECT relay closed");}
+  if(relay){
+   const string diagnostic=relay->read_output();
+   if(!diagnostic.empty()){
+    istringstream lines(diagnostic);string line;
+    while(getline(lines,line))if(line.find(" E ")!=string::npos||line.find(" F ")!=string::npos)cerr<<stamp()<<" [direct/relay] "<<line.substr(0,512)<<'\n';
+   }
+   if(relay->done())throw IperfError("iPerf3: DIRECT relay closed: "+diagnostic.substr(0,512));
+  }
  };
  while(!proc.done()){
   if(cancelled())throw runtime_error("Cancelled");
@@ -174,7 +182,7 @@ static string run_iperf(){
   // Forkop DIRECT uses an explicitly verified local SOCKS5 inbound. Never
   // fall back to an unproxied TCP connection when this route is configured.
   const string proxy_port=direct_proxy.substr(direct_proxy.rfind(':')+1);
-  relay=make_unique<TestProcess>(vector<string>{"socat","-d","-d","-b","65536","-T","20","TCP4-LISTEN:0,bind=127.0.0.1,fork,max-children=8,nodelay","SOCKS5-CONNECT:127.0.0.1:"+proxy_port+":"+host+":"+port+",connect-timeout=3,nodelay"});
+  relay=make_unique<TestProcess>(vector<string>{"socat","--experimental","-d","-d","-b","65536","-T","20","TCP4-LISTEN:0,bind=127.0.0.1,fork,max-children=8,nodelay","SOCKS5-CONNECT:127.0.0.1:"+proxy_port+":"+host+":"+port+",connect-timeout=3,nodelay"});
   port=start_relay_port(*relay);host="127.0.0.1";
  }
  iperf_phase(host,port,false,streaming,relay.get());

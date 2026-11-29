@@ -31,20 +31,16 @@ cd "$work/sdk"
 # SDK 24.10 uses a plain base definition; 25.12 uses --root=package.
 # Parse the name after options; keep all SDK flags and revision suffixes.
 source "$source_dir/sdk-feeds.sh"
-feed_rows "" feeds.conf.default > "$work/feeds.original"
-sed \
-  -e 's|https://git.openwrt.org/openwrt/openwrt.git|https://github.com/openwrt/openwrt.git|' \
-  -e 's|https://git.openwrt.org/feed/packages.git|https://github.com/openwrt/packages.git|' \
-  -e 's|https://git.openwrt.org/project/luci.git|https://github.com/openwrt/luci.git|' \
-  "$work/feeds.original" > "$work/feeds.github"
-# Keep the SDK's official upstream as a fallback, not a different branch.
+feed_rows "" feeds.conf.default > "$work/feeds.sdk"
+feed_mirrors "$work/feeds.sdk" "$work/feeds.original" "$work/feeds.github"
+# Alternate distinct official upstream URLs, preserving the exact SDK revision.
 for feed in base packages luci; do
   spec=$(feed_spec "$feed" "$work/feeds.original")
   [[ -n "$spec" ]] || { echo "Missing SDK feed definition: $feed" >&2; exit 1; }
   ready=false
   for source in github original github original; do
     cp "$work/feeds.$source" feeds.conf
-    echo "Updating $feed using $source"
+    echo "Updating $feed using $source: $(feed_spec "$feed" feeds.conf)"
     if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1 ./scripts/feeds update "$feed" &&
        checkout=$(feed_checkout "$feed") &&
        git -C "$checkout" rev-parse --verify HEAD >/dev/null; then

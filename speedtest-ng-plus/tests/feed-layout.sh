@@ -13,6 +13,16 @@ CONFIG
 [[ $(feed_rows "" feeds.conf.default | wc -l) -eq 3 ]]
 [[ $(feed_spec base feeds.conf.default) == 'https://git.openwrt.org/openwrt/openwrt.git^123456' ]]
 [[ $(feed_spec packages feeds.conf.default) == 'https://git.openwrt.org/feed/packages.git^abcdef' ]]
+# Both SDK URL conventions must produce two genuinely distinct sources.
+feed_rows "" feeds.conf.default > selected
+feed_mirrors selected original github
+[[ $(feed_spec packages original) == 'https://git.openwrt.org/feed/packages.git^abcdef' ]]
+[[ $(feed_spec packages github) == 'https://github.com/openwrt/packages.git^abcdef' ]]
+feed_mirrors github original2 github2
+cmp original original2
+cmp github github2
+grep -q '^src-git --root=package base ' github2
+[[ $(feed_spec luci original2) == 'https://git.openwrt.org/project/luci.git;openwrt-25.12' ]]
 mkdir -p feeds/base_root/package feeds/packages
 for repo in feeds/base_root feeds/packages; do
   git init -q "$repo"

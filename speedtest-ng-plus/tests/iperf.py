@@ -6,6 +6,8 @@ import os
 import pathlib
 import socket
 import socketserver
+import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -28,7 +30,7 @@ def emit(event,data): print(json.dumps({'event':event,'data':data}),flush=True)
 try:
     with socket.create_connection((host,port),timeout=3) as s:
         s.sendall(direction.encode()+b'\n')
-        if s.recv(2)!=b'OK': raise OSError('rejected test')
+        if s.makefile('rb').read(2)!=b'OK': raise OSError('rejected test')
 except OSError as e:
     emit('error',{'error':str(e)});sys.exit(1)
 emit('start',{})
@@ -70,6 +72,9 @@ class Server(socketserver.ThreadingTCPServer):
 with tempfile.TemporaryDirectory() as tmp:
     d=pathlib.Path(tmp);runtime=d/'run';runtime.mkdir()
     fake=d/'iperf3';fake.write_text('#!'+sys.executable+'\n'+FAKE);fake.chmod(0o755)
+    real_socat=shutil.which('socat');assert real_socat
+    wrapper=d/'socat'
+    wrapper.write_text('#!/bin/sh\n[ "$1" = --experimental ] || exit 98\nexec '+shlex.quote(real_socat)+' "$@"\n');wrapper.chmod(0o755)
     with Server(('127.0.0.1',0),Socks) as relay:
         relay.targets=[];relay.directions=[];relay.reject_upload=False;relay.reject_mts=False
         threading.Thread(target=relay.serve_forever,daemon=True).start()
