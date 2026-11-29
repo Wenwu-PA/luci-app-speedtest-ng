@@ -27,3 +27,5 @@ SDK download uses HTTP/1.1, bounded retries and a checksum before caching. Deplo
 Upload uses Expect: 100-continue with a bounded 250 ms wait. A confirmed 413 or an early send/receive close before a final HTTP response can reduce the next POST size, within the existing upload byte budget and time window. HTTP 429 remains a separate operator cooldown. SDK builds fetch base, packages and luci from official GitHub mirrors, preserve SDK revision suffixes and validate the downloaded feeds before proceeding.
 
 Build fix: retain the SDK base feed (ucode, libnl-tiny and other core dependencies). Failed builds retain the SDK for diagnosis and write a complete log under $XDG_CACHE_HOME/speedtest-ng-plus (default ~/.cache/speedtest-ng-plus). JOBS can override the installer parallelism.
+
+SDK feed compatibility: the build parser preserves optional feed flags such as --root=package in OpenWrt 25.12 and alternates official GitHub mirrors with the SDK's original upstream on download failure. Revision suffixes are unchanged. Builds may still fail if both upstreams are unreachable.

@@ -13,7 +13,7 @@ out=${OUTPUT_DIR:-$source_dir/dist}; mkdir -p "$out"; out=$(realpath "$out")
 work=$(mktemp -d "${TMPDIR:-/tmp}/stng-sdk.XXXXXX")
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/speedtest-ng-plus; mkdir -p "$cache"
 cache=$(realpath "$cache")
-log="$cache/build-$format-$(date -u +%Y%m%dT%H%M%S)-$.log"
+log="$cache/build-$format-$(date -u +%Y%m%dT%H%M%S)-$$.log"
 # Capture the full build, including dependency errors before the final make message.
 exec > >(tee "$log") 2>&1
 trap 'rc=$?; if (( rc == 0 )); then rm -rf -- "$work"; else printf "\nBuild failed (%s). Full log: %s\nSDK retained: %s/sdk\n" "$rc" "$log" "$work" >&2; fi' EXIT
@@ -28,17 +28,38 @@ if [[ ! -f $archive ]] || ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
 fi
 mkdir -p "$work/sdk"; tar --zstd -xf "$archive" -C "$work/sdk" --strip-components=1
 cd "$work/sdk"
-# Only these feeds are needed. Keep the SDK's branch/commit suffixes intact.
-# Use official GitHub mirrors (the OpenWrt git server can truncate clones).
-awk '$2=="base" || $2=="packages" || $2=="luci"' feeds.conf.default | sed \
+# SDK 24.10 uses a plain base definition; 25.12 uses --root=package.
+# Parse the name after options; keep all SDK flags and revision suffixes.
+feed_rows() {
+  awk -v wanted="$1" '
+    $1 ~ /^src-/ {
+      i=2
+      while (i<=NF && $i ~ /^--/) i++
+      if (i+1<=NF && (wanted=="" ? ($i=="base" || $i=="packages" || $i=="luci") : $i==wanted)) print
+    }' "$2"
+}
+feed_spec() {
+  awk -v wanted="$1" '
+    $1 ~ /^src-/ {
+      i=2
+      while (i<=NF && $i ~ /^--/) i++
+      if ($i==wanted) { print $(i+1); exit }
+    }' "$2"
+}
+feed_rows "" feeds.conf.default > "$work/feeds.original"
+sed \
   -e 's|https://git.openwrt.org/openwrt/openwrt.git|https://github.com/openwrt/openwrt.git|' \
   -e 's|https://git.openwrt.org/feed/packages.git|https://github.com/openwrt/packages.git|' \
-  -e 's|https://git.openwrt.org/project/luci.git|https://github.com/openwrt/luci.git|' > feeds.conf
+  -e 's|https://git.openwrt.org/project/luci.git|https://github.com/openwrt/luci.git|' \
+  "$work/feeds.original" > "$work/feeds.github"
+# Keep the SDK's official upstream as a fallback, not a different branch.
 for feed in base packages luci; do
-  grep -qE "^[^[:space:]]+[[:space:]]+$feed[[:space:]]+" feeds.conf || { echo "Missing SDK feed definition: $feed" >&2; exit 1; }
-  spec=$(awk -v name="$feed" '$2==name {print $3;exit}' feeds.conf)
+  spec=$(feed_spec "$feed" "$work/feeds.original")
+  [[ -n "$spec" ]] || { echo "Missing SDK feed definition: $feed" >&2; exit 1; }
   ready=false
-  for attempt in 1 2 3; do
+  for source in github original github original; do
+    cp "$work/feeds.$source" feeds.conf
+    echo "Updating $feed using $source"
     if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1 ./scripts/feeds update "$feed" &&
        [[ -d feeds/$feed/.git && -s feeds/$feed.index ]] &&
        git -C "feeds/$feed" rev-parse --verify HEAD >/dev/null; then
@@ -47,12 +68,12 @@ for feed in base packages luci; do
         break
       fi
     fi
-    echo "Feed $feed incomplete (attempt $attempt/3)" >&2
-    rm -rf -- "feeds/$feed"
+    echo "Feed $feed incomplete ($source); trying alternate upstream" >&2
+    rm -rf -- "feeds/$feed" "feeds/$feed.tmp"
     rm -f -- "feeds/$feed.index" "feeds/$feed.targetindex"
     sleep 2
   done
-  [[ "$ready" == true ]] || { echo "Unable to load required feed: $feed" >&2; exit 1; }
+  [[ "$ready" == true ]] || { echo "Unable to load required feed: $feed (both upstreams tried)" >&2; exit 1; }
 done
 ./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode ucode-mod-fs libnl-tiny libucode rpcd-mod-ucode
 # A missing base feed can silently leave runtime dependencies unresolved.
