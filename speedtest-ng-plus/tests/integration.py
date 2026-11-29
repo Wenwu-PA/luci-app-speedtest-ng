@@ -137,11 +137,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert direct.get_count==before, 'cooldown must prevent any HTTP requests'
     assert run('vpn')!=0 and 'HTTP 429' in state()['error']
     (runtime/'cooldown-custom').unlink()
-    # A different provider's cooldown must not prevent a local/custom endpoint.
+    # End the injected server-side 429 before testing another operator's cooldown.
+    # The fixture now rejects LibreSpeed downloads as well as Cloudflare downloads.
+    direct.rate_limit=False
+    # A different provider's cooldown must not prevent a healthy local/custom endpoint.
     (runtime/'cooldown-cloudflare').write_text(str(int(time.time())+180))
     assert run('direct','librespeed')==0, state()
+    assert (runtime/'cooldown-cloudflare').exists()
+    assert not (runtime/'cooldown-custom').exists()
     (runtime/'cooldown-cloudflare').unlink()
-    direct.rate_limit=False
     print('PASS: HTTP 429 respects Retry-After and stops requests across routes')
     # The shared Russian catalog starts a real test immediately; no throughput preflight.
     auto_socks=Relay(('127.0.0.1',0),Socks)
