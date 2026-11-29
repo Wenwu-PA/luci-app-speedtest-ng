@@ -3,7 +3,6 @@
 #include <json-c/json.h>
 #include <algorithm>
 #include <array>
-#include <deque>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -32,9 +31,6 @@ static curl_off_t phase_bytes=0;
 static constexpr double measurement_seconds=10.0;
 static constexpr int download_chunks=16, upload_chunks=40, upload_streams=4;
 static constexpr curl_off_t upload_chunk_bytes=16000000;
-static constexpr curl_off_t vpn_upload_chunk_bytes=8000000;
-static constexpr int vpn_upload_chunks=80;
-static constexpr double vpn_live_window=2.0;
 static double elapsed(Clock::time_point t){return chrono::duration<double>(Clock::now()-t).count();}
 static void put(json_object *o,const char *k,const string &v){json_object_object_add(o,k,json_object_new_string(v.c_str()));}
 static void num(json_object *o,const char *k,double v){json_object_object_add(o,k,json_object_new_double(v));}
@@ -132,7 +128,7 @@ static string exit_ip(){string ip;
 // Transfer bounded chunks until we have a useful measurement window.
 static void measure_phase(const string &name,const string &url,curl_off_t upload){
  phase(name);
- const int max_chunks=upload?upload_chunks:((automatic_selection&&backend=="librespeed")?64:download_chunks);
+ const int max_chunks=upload?upload_chunks:((automatic_selection&&backend=="librespeed")?32:download_chunks);
  num(state,"target_seconds",measurement_seconds);
  for(int i=0;i<max_chunks;i++){
   auto r=request(bust(url),false,upload,true);
@@ -165,28 +161,21 @@ struct UploadPool {
 };
 static void multi_check(CURLMcode rc){if(rc!=CURLM_OK)throw runtime_error(string("Upload event loop: ")+curl_multi_strerror(rc));}
 static void measure_upload(const string &url){
- const bool vpn=mode=="vpn";
- const auto chunk_bytes=vpn?vpn_upload_chunk_bytes:upload_chunk_bytes;
- const int max_chunks=vpn?vpn_upload_chunks:upload_chunks;
  phase("upload");
  num(state,"target_seconds",measurement_seconds);
  num(state,"upload_streams",upload_streams);
- if(vpn)num(state,"upload_chunk_bytes",chunk_bytes);
  UploadPool pool;
  if(!pool.multi)throw runtime_error("Upload multi init failed");
  pool.headers=curl_slist_append(nullptr,"Expect:");
  if(!pool.headers)throw runtime_error("Upload header allocation failed");
  multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(upload_streams)));
  int launched=0,active=0,completed=0;
- deque<pair<double,curl_off_t>> confirmed{{0.0,0}};
- vector<double> response_wait;
- double drain_start=-1;
  auto launch=[&](UploadSlot &s){
   if(!s.easy)s.easy=curl_easy_init();
   if(!s.easy)throw runtime_error("Upload init failed");
-  s.transfer=Transfer{};s.transfer.upload=true;s.transfer.remaining=chunk_bytes;
+  s.transfer=Transfer{};s.transfer.upload=true;s.transfer.remaining=upload_chunk_bytes;
   memset(s.error,0,sizeof s.error);
-  configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),chunk_bytes,true,s.error);
+  configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),upload_chunk_bytes,true,s.error);
   curl_easy_setopt(s.easy,CURLOPT_NOPROGRESS,1L);
   curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
   multi_check(curl_multi_add_handle(pool.multi,s.easy));
@@ -208,15 +197,7 @@ static void measure_upload(const string &url){
     multi_check(curl_multi_remove_handle(pool.multi,s.easy));s.active=false;--active;
     if(result!=CURLE_OK)throw runtime_error("Upload: "+curl_error(result,s.error));
     if(code<200||code>=300)throw runtime_error("Upload HTTP "+to_string(code));
-    if(bytes!=chunk_bytes)throw runtime_error("Incomplete upload");
-    if(vpn){
-#if LIBCURL_VERSION_NUM >= 0x080a00
-     curl_off_t sent=0,done=0;
-     if(curl_easy_getinfo(s.easy,CURLINFO_POSTTRANSFER_TIME_T,&sent)==CURLE_OK&&sent>0&&
-        curl_easy_getinfo(s.easy,CURLINFO_TOTAL_TIME_T,&done)==CURLE_OK&&done>=sent)
-      response_wait.push_back(double(done-sent)/1000.0);
-#endif
-    }
+    if(bytes!=upload_chunk_bytes)throw runtime_error("Incomplete upload");
     phase_bytes+=bytes;++completed;
     break;
    }
@@ -225,49 +206,22 @@ static void measure_upload(const string &url){
   // Start new requests only before the target time; finish in-flight POSTs
   // so final throughput excludes unacknowledged or incomplete request bodies.
   if(elapsed(phase_start)<measurement_seconds)
-   for(auto &s:pool.slots)if(!s.active&&launched<max_chunks)launch(s);
-  if(vpn&&drain_start<0&&(elapsed(phase_start)>=measurement_seconds||launched>=max_chunks))
-   drain_start=elapsed(phase_start);
+   for(auto &s:pool.slots)if(!s.active&&launched<upload_chunks)launch(s);
   if(elapsed(last)>=0.15||active==0){
    curl_off_t total=phase_bytes;
    for(auto &s:pool.slots)if(s.active){curl_off_t n=0;curl_easy_getinfo(s.easy,CURLINFO_SIZE_UPLOAD_T,&n);total+=n;}
-   if(vpn){
-    const double now=elapsed(phase_start);
-    // Report only bytes from successful complete HTTP POSTs, not bytes queued into SOCKS.
-    confirmed.emplace_back(now,phase_bytes);
-    while(confirmed.size()>1&&confirmed[1].first<=now-vpn_live_window)confirmed.pop_front();
-    const double span=now-confirmed.front().first;
-    const double live=now>=vpn_live_window&&span>0?double(phase_bytes-confirmed.front().second)*8/span/1e6:0;
-    num(state,"live_mbit",live);
-    num(state,"upload_local_mbit",double(total)*8/max(now,0.000001)/1e6);
-    num(state,"upload_confirmed_bytes",phase_bytes);
-    num(state,"upload_active_streams",active);
-   }else{
-    num(state,"live_mbit",double(total)*8/max(elapsed(phase_start),0.000001)/1e6);
-   }
-   publish();last=Clock::now();
+   num(state,"live_mbit",double(total)*8/max(elapsed(phase_start),0.000001)/1e6);publish();last=Clock::now();
   }
   if(active>0){int ready=0;multi_check(curl_multi_poll(pool.multi,nullptr,0,100,&ready));}
  }
  if(completed==0)throw runtime_error("No completed uploads");
  double seconds=elapsed(phase_start),rate=double(phase_bytes)*8/max(seconds,0.000001)/1e6;
- num(state,"upload_mbit",rate);num(state,"upload_bytes",phase_bytes);num(state,"upload_seconds",seconds);
- if(vpn){
-  num(state,"upload_confirmed_bytes",phase_bytes);
-  num(state,"upload_active_streams",0);
-  num(state,"upload_requests",completed);
-  num(state,"upload_drain_seconds",drain_start<0?0.0:max(0.0,seconds-drain_start));
-  if(!response_wait.empty()){
-   num(state,"upload_response_wait_ms",median(response_wait));
-   num(state,"upload_response_wait_max_ms",*max_element(response_wait.begin(),response_wait.end()));
-  }
- }
- num(state,"live_mbit",rate);publish();
+ num(state,"upload_mbit",rate);num(state,"upload_bytes",phase_bytes);num(state,"upload_seconds",seconds);num(state,"live_mbit",rate);publish();
 }
 static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip=exit_ip();put(state,"exit_ip",ip);publish();
  string ping=backend=="cloudflare"?base+"/__down?bytes=0":libre_url("empty");
  phase("latency");vector<double> p;int failed=0;for(int i=0;i<8;i++){try{p.push_back(request(bust(ping)).ms);}catch(const RateLimited &){throw;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/latency] "<<e.what()<<'\n';++failed;if(failed>=3&&p.empty())throw;}}if(p.size()<3)throw runtime_error("Latency: too few successful HTTPS probes");num(state,"ping_ms",median(p));num(state,"jitter_ms",jitter(p));num(state,"failed_probes",failed);num(state,"probe_count",8);publish();
- string dl=backend=="cloudflare"?base+"/__down?bytes=50000000":libre_url("garbage")+(automatic_selection?"?ckSize=16":"?ckSize=50");
+ string dl=backend=="cloudflare"?base+"/__down?bytes=50000000":libre_url("garbage")+(automatic_selection?"?ckSize=32":"?ckSize=50");
  measure_phase("download",dl,0);
  string ul=backend=="cloudflare"?base+"/__up":libre_url("empty");
  measure_upload(ul);
@@ -276,7 +230,7 @@ static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connec
 // Fixed queues; no ranking or selection requests.
 using TestEndpoint=pair<string,string>;
 static const vector<TestEndpoint> direct_servers={{"librespeed","https://spd-rudp.hostkey.ru"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"}};
-static const vector<TestEndpoint> vpn_servers={{"librespeed","https://spd-rudp.hostkey.ru"},{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://fast.kabi.tk"},{"librespeed","https://lt1.backend.librespeed.org"},{"librespeed","https://speedtest.kamilszczepanski.com"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://finew.openspeed.org/backend437"},{"librespeed","https://de4.backend.librespeed.org"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"}};
+static const vector<TestEndpoint> vpn_servers={{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://spd-rudp.hostkey.ru"},{"librespeed","https://fast.kabi.tk"},{"librespeed","https://lt1.backend.librespeed.org"},{"librespeed","https://speedtest.kamilszczepanski.com"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://finew.openspeed.org/backend437"},{"librespeed","https://de4.backend.librespeed.org"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"}};
 static bool retryable_endpoint_failure(const exception &e){
  if(cancelled())return false;
  if(dynamic_cast<const RateLimited*>(&e))return cooldown_remaining()>0;

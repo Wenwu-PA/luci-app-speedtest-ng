@@ -16,7 +16,7 @@ name=openwrt-sdk-$version-mediatek-filogic_gcc-${gcc}_musl.Linux-x86_64.tar.zst
 archive=$cache/$name
 url=https://downloads.openwrt.org/releases/$version/targets/mediatek/filogic/$name
 if [[ ! -f $archive ]] || ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c --status; then
-  curl -fL --retry 3 --connect-timeout 20 "$url" -o "$work/sdk.tar.zst"
+  curl --http1.1 -fsSL --show-error --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 600 "$url" -o "$work/sdk.tar.zst"
   printf '%s  %s\n' "$sha" "$work/sdk.tar.zst" | sha256sum -c
   mv "$work/sdk.tar.zst" "$archive"
 fi
