@@ -22,8 +22,33 @@ if [[ ! -f $archive ]] || ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
 fi
 mkdir -p "$work/sdk"; tar --zstd -xf "$archive" -C "$work/sdk" --strip-components=1
 cd "$work/sdk"
-./scripts/feeds update -a
-./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode
+# Only these feeds are needed. Keep the SDK's branch/commit suffixes intact.
+# Use official GitHub mirrors (the OpenWrt git server can truncate clones).
+awk '$2=="packages" || $2=="luci"' feeds.conf.default | sed \
+  -e 's|https://git.openwrt.org/feed/packages.git|https://github.com/openwrt/packages.git|' \
+  -e 's|https://git.openwrt.org/project/luci.git|https://github.com/openwrt/luci.git|' > feeds.conf
+for feed in packages luci; do
+  grep -qE "^[^[:space:]]+[[:space:]]+$feed[[:space:]]+" feeds.conf || { echo "Missing SDK feed definition: $feed" >&2; exit 1; }
+  spec=$(awk -v name="$feed" '$2==name {print $3;exit}' feeds.conf)
+  ready=false
+  for attempt in 1 2 3; do
+    if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1 ./scripts/feeds update "$feed" &&
+       [[ -d feeds/$feed/.git && -s feeds/$feed.index ]] &&
+       git -C "feeds/$feed" rev-parse --verify HEAD >/dev/null; then
+      if [[ "$spec" != *^* ]] || [[ $(git -C "feeds/$feed" rev-parse HEAD) == "$(git -C "feeds/$feed" rev-parse --verify "${spec##*^}^{commit}" 2>/dev/null)" ]]; then
+        ready=true
+        break
+      fi
+    fi
+    echo "Feed $feed incomplete (attempt $attempt/3)" >&2
+    rm -rf -- "feeds/$feed"
+    rm -f -- "feeds/$feed.index" "feeds/$feed.targetindex"
+    sleep 2
+  done
+  [[ "$ready" == true ]] || { echo "Unable to load required feed: $feed" >&2; exit 1; }
+done
+./scripts/feeds install libcurl libjson-c flock luci-base ca-bundle ucode ucode-mod-fs
+[[ -f feeds/luci/modules/luci-base/Makefile ]] || { echo "LuCI base missing" >&2; exit 1; }
 mkdir -p package/luci-app-speedtest-ng-plus
 cp -a "$source_dir"/{Makefile,src,root,htdocs} package/luci-app-speedtest-ng-plus/
 cat > .config <<'CONFIG'

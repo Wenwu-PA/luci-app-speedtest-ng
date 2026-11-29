@@ -174,7 +174,7 @@ static void measure_parallel(const string &url,bool upload){
  TransferPool pool(streams);
  if(!pool.multi)throw runtime_error("Transfer multi init failed");
  if(upload){
-  pool.headers=curl_slist_append(nullptr,"Expect:");
+  pool.headers=curl_slist_append(nullptr,"Expect: 100-continue");
   if(!pool.headers)throw runtime_error("Upload header allocation failed");
  }
  multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(streams)));
@@ -191,7 +191,10 @@ static void measure_parallel(const string &url,bool upload){
   memset(s.error,0,sizeof s.error);
   configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),s.payload,true,s.error);
   curl_easy_setopt(s.easy,CURLOPT_NOPROGRESS,1L);
-  if(upload)curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
+  if(upload){
+   curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
+   curl_easy_setopt(s.easy,CURLOPT_EXPECT_100_TIMEOUT_MS,250L);
+  }
   // Keep the established DIRECT upload path untouched; tune only new parallel paths.
   if(!upload)curl_easy_setopt(s.easy,CURLOPT_BUFFERSIZE,262144L);
   multi_check(curl_multi_add_handle(pool.multi,s.easy));
@@ -211,16 +214,20 @@ static void measure_parallel(const string &url,bool upload){
     check_rate_limit(s.easy,code);
     curl_easy_getinfo(s.easy,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);
     multi_check(curl_multi_remove_handle(pool.multi,s.easy));s.active=false;--active;
-    if(upload&&code==413){
-     if(s.payload<=min_upload_chunk)throw runtime_error("upload HTTP 413 at minimum POST size");
+    // Some peers close before libcurl receives the HTTP error. Only an early
+    // send/receive failure with no final HTTP response is eligible for a smaller retry.
+    const bool early_close=code<200&&bytes<s.payload&&
+     (result==CURLE_SEND_ERROR||result==CURLE_RECV_ERROR||result==CURLE_GOT_NOTHING);
+    if(upload&&(code==413||early_close)&&s.payload>min_upload_chunk){
      const auto smaller=max(min_upload_chunk,s.payload/2);
      if(smaller<next_payload){
       next_payload=smaller;
-      cerr<<stamp()<<" ["<<mode<<"/upload] "<<base<<": HTTP 413; reducing POST to "<<next_payload<<" bytes\n";
+      cerr<<stamp()<<" ["<<mode<<"/upload] "<<base<<(code==413?": HTTP 413":": early connection close")<<"; reducing POST to "<<next_payload<<" bytes\n";
      }
      // Rejected bytes never count as successful throughput. Keep this phase and its clock.
      break;
     }
+    if(upload&&code==413)throw runtime_error("upload HTTP 413 at minimum POST size");
     if(result!=CURLE_OK)throw runtime_error(stage+": "+curl_error(result,s.error));
     if(code<200||code>=300)throw runtime_error(stage+" HTTP "+to_string(code));
     if(upload&&bytes!=s.payload)throw runtime_error("Incomplete upload");

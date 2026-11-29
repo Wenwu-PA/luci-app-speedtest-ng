@@ -34,6 +34,13 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             finally:
                 with self.server.upload_lock: self.server.active_downloads-=1
         else: self.respond()
+    def handle_expect_100(self):
+        if self.command=='POST' and int(self.headers.get('Content-Length','0'))>getattr(self.server,'max_post',640000000):
+            self.server.rejected_posts+=1
+            self.send_response(413); self.send_header('Content-Length','0'); self.send_header('Connection','close'); self.end_headers()
+            self.close_connection=True
+            return False
+        return super().handle_expect_100()
     def do_POST(self):
         with self.server.upload_lock:
             self.server.active_uploads+=1
