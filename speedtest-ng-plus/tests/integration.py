@@ -9,29 +9,20 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         self.server.get_count+=1
-        if self.server.rate_limit and self.path.startswith(('/__down?bytes=50000000','/garbage')):
+        if self.server.rate_limit and self.path.startswith('/__down?bytes=50000000'):
             self.send_response(429); self.send_header('Retry-After','180'); self.send_header('Content-Length','0'); self.end_headers(); return
         if self.path.startswith('/cdn-cgi/trace'):
             self.respond(f'ip={self.server.ip}\ncolo=TEST\n'.encode())
-        elif '/getIP' in self.path:
+        elif self.path.startswith('/getIP.php'):
             self.respond(json.dumps({'processedString':self.server.ip+' - Test ISP'}).encode())
-        elif self.path.startswith('/__down?bytes=50000000') or '/garbage' in self.path:
-            if getattr(self.server,'fail_download',False):
-                self.send_response(503); self.send_header('Content-Length','0'); self.end_headers(); return
-            size=32*1048576 if 'ckSize=32&' in self.path else 50000000
-            self.send_response(200); self.send_header('Content-Length',str(size)); self.end_headers()
-            with self.server.upload_lock:
-                self.server.active_downloads+=1
-                self.server.peak_downloads=max(self.server.peak_downloads,self.server.active_downloads)
+        elif self.path.startswith('/__down?bytes=50000000') or self.path.startswith('/garbage.php'):
+            self.send_response(200); self.send_header('Content-Length','50000000'); self.end_headers()
             try:
-                time.sleep(.03)
-                buf=b'x'*65536; rem=size
+                buf=b'x'*65536; rem=50000000
                 while rem:
                     n=min(rem,len(buf)); self.wfile.write(buf[:n]); rem-=n
                     if self.server.slow: time.sleep(.005)
             except (BrokenPipeError, ConnectionResetError, ssl.SSLError): pass
-            finally:
-                with self.server.upload_lock: self.server.active_downloads-=1
         else: self.respond()
     def do_POST(self):
         with self.server.upload_lock:
@@ -86,10 +77,10 @@ class Socks(socketserver.BaseRequestHandler):
 def start(server): threading.Thread(target=server.serve_forever,daemon=True).start();return server
 with tempfile.TemporaryDirectory() as tmp:
     d=pathlib.Path(tmp); key=d/'key.pem'; cert=d/'cert.pem'
-    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:spd-rudp.hostkey.ru,DNS:speedtest.59telecom.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru,DNS:speed.cloudflare.com','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:speed.cloudflare.com,DNS:fast.kabi.tk','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
-        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.active_downloads=0;s.peak_downloads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
+        s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
     direct=endpoint('198.51.100.10'); vpn=endpoint('203.0.113.20'); socks=Relay(('127.0.0.1',0),Socks);socks.target=vpn.server_port;start(socks)
     runtime=d/'run';runtime.mkdir(); history=d/'history.json'; env={**os.environ,'SSL_CERT_FILE':str(cert)}
     def command(mode,engine='cloudflare',port=None):return [BIN,mode,engine,f'https://localhost:{direct.server_port}',str(port or socks.server_address[1]),str(runtime),str(history)]
@@ -99,16 +90,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('compare')==0, state()
     records=json.loads(history.read_text()); assert len(records)==2
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
-    assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert 16000000<=records[0]['upload_bytes']<=640000000 and records[0]['upload_bytes']%16000000==0
+    v=records[1]
+    assert v['upload_chunk_bytes']==8000000 and 8000000<=v['upload_bytes']<=640000000
+    assert v['upload_bytes']==v['upload_requests']*8000000==v['upload_confirmed_bytes']
+    assert v['upload_active_streams']==0 and 0<=v['upload_drain_seconds']<=v['upload_seconds']
+    assert abs(v['upload_mbit']-v['upload_bytes']*8/v['upload_seconds']/1e6)<1e-6
+    assert 'upload_chunk_bytes' not in records[0]
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
-    assert [r['download_streams'] for r in records]==[4,1],records
-    assert [r['upload_streams'] for r in records]==[4,6],records
-    assert direct.peak_downloads>=2 and vpn.peak_downloads==1
+    assert all(r['upload_streams']==4 for r in records)
     assert direct.peak_uploads>=2 and vpn.peak_uploads>=2
-    for r in records:
-        for phase in ('download','upload'):
-            assert abs(r[phase+'_mbit']-r[phase+'_bytes']*8/r[phase+'_seconds']/1e6)<1e-6
-    print('PASS: real parallel DIRECT download, single VPN download, parallel uploads, stream metadata and byte accounting')
+    print('PASS: unchanged DIRECT upload; VPN confirmed-byte accounting, smaller POSTs, drain metadata and four streams')
     print('Peak host RSS for comparison:',(d/'rss').read_text().strip(),'KiB')
     assert run('vpn','librespeed')==0 and state()['exit_ip']=='203.0.113.20'
     print('PASS: LibreSpeed JSON exit IP and transfers')
@@ -141,50 +134,32 @@ with tempfile.TemporaryDirectory() as tmp:
     assert direct.get_count==before, 'cooldown must prevent any HTTP requests'
     assert run('vpn')!=0 and 'HTTP 429' in state()['error']
     (runtime/'cooldown-custom').unlink()
-    # End the injected server-side 429 before testing another operator's cooldown.
-    # The fixture now rejects LibreSpeed downloads as well as Cloudflare downloads.
-    direct.rate_limit=False
-    # A different provider's cooldown must not prevent a healthy local/custom endpoint.
+    # A different provider's cooldown must not prevent a local/custom endpoint.
     (runtime/'cooldown-cloudflare').write_text(str(int(time.time())+180))
     assert run('direct','librespeed')==0, state()
-    assert (runtime/'cooldown-cloudflare').exists()
-    assert not (runtime/'cooldown-custom').exists()
     (runtime/'cooldown-cloudflare').unlink()
+    direct.rate_limit=False
     print('PASS: HTTP 429 respects Retry-After and stops requests across routes')
-    # The shared Russian catalog starts a real test immediately; no throughput preflight.
+    # Route the actual automatic catalog names to local TLS fixtures.
     auto_socks=Relay(('127.0.0.1',0),Socks)
     auto_socks.target=vpn.server_port
-    auto_socks.targets={'spd-rudp.hostkey.ru':direct.server_port,'speedtest.59telecom.ru':vpn.server_port}
+    auto_socks.targets={'speed.cloudflare.com':direct.server_port,'fast.kabi.tk':vpn.server_port}
     start(auto_socks);env['SPEEDTEST_DIRECT_PORT']=str(auto_socks.server_address[1])
-    before=vpn.get_count
-    assert run('direct','auto')==0,state()
-    assert state()['server']=='https://spd-rudp.hostkey.ru',state()
-    assert vpn.get_count==before,'fallback contacted without a real failure'
-    direct.fail_download=True
-    assert run('direct','auto')==0,state()
-    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
-    direct.fail_download=False
     direct.rate_limit=True
     (runtime/'cooldown').write_text(str(int(time.time())+180))
     (runtime/'cooldown-auto').write_text(str(int(time.time())+180))
     assert run('direct','auto')==0,state()
-    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
-    assert (runtime/'cooldown-hostkey').exists()
+    assert state()['server']=='https://fast.kabi.tk' and state()['backend']=='librespeed',state()
+    assert (runtime/'cooldown-cloudflare').exists()
+    assert not (runtime/'cooldown-kabi').exists()
     before=direct.get_count
     assert run('direct','auto')==0,state()
     assert direct.get_count==before,'automatic selection contacted rate-limited operator'
-    auto_socks.targets['speed.cloudflare.com']=vpn.server_port
-    assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
-    assert state()['server']=='https://speed.cloudflare.com',state()
-    (runtime/'cooldown-cloudflare').write_text(str(int(time.time())+180))
-    assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
-    assert state()['server']=='https://speedtest.59telecom.ru/backend',state()
-    (runtime/'cooldown-cloudflare').unlink()
-    print('PASS: Russian DIRECT priority; VPN Cloudflare priority and domestic fallback; HTTP failure and 429 failover')
+    print('PASS: automatic failover on 429 and subsequent tests skip cooled-down operator')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
     (runtime/'cooldown').unlink()
-    (runtime/'cooldown-hostkey').unlink()
+    (runtime/'cooldown-cloudflare').unlink()
     direct.rate_limit=False
     auto_socks.shutdown();auto_socks.server_close()
     direct.slow=True

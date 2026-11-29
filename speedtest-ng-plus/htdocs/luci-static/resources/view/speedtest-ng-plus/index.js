@@ -5,8 +5,7 @@
 'require uci';
 
 const helper = '/usr/share/speedtest-ng-plus/helper';
-const serverPresets = [{"name":"Москва · HOSTKEY","engine":"librespeed","url":"https://spd-rudp.hostkey.ru"},{"name":"59Telecom","engine":"librespeed","url":"https://speedtest.59telecom.ru/backend"},{"name":"PPCOM","engine":"librespeed","url":"https://test.ppcom.ru/backend"},{"name":"Intercon","engine":"librespeed","url":"https://speedtest.intercon.ru/backend"},{"name":"Cloudflare · VPN","engine":"cloudflare","url":"https://speed.cloudflare.com"},{"name":"Helsinki · KABI / Hetzner · VPN","engine":"librespeed","url":"https://fast.kabi.tk"},{"name":"Vilnius · Time4VPS · VPN","engine":"librespeed","url":"https://lt1.backend.librespeed.org"},{"name":"Poznan · INEA · VPN","engine":"librespeed","url":"https://speedtest.kamilszczepanski.com"},{"name":"Frankfurt · Clouvider · VPN","engine":"librespeed","url":"https://fra.speedtest.clouvider.net/backend"},{"name":"Amsterdam · Sharktech · VPN","engine":"librespeed","url":"https://amsspeed.sharktech.net/backend"},{"name":"Prague · CESNET · VPN","engine":"librespeed","url":"https://speedtest.cesnet.cz/backend"},{"name":"Prague · Turris · VPN","engine":"librespeed","url":"https://librespeed.turris.cz/backend"},{"name":"Helsinki · DHIG / Hetzner · VPN","engine":"librespeed","url":"https://finew.openspeed.org/backend437"},{"name":"Nuremberg · LibreSpeed · VPN","engine":"librespeed","url":"https://de4.backend.librespeed.org"}];
-
+const serverPresets = [{"name":"Cloudflare","engine":"cloudflare","url":"https://speed.cloudflare.com"},{"name":"Helsinki · KABI / Hetzner","engine":"librespeed","url":"https://fast.kabi.tk"},{"name":"Vilnius · Time4VPS","engine":"librespeed","url":"https://lt1.backend.librespeed.org"},{"name":"Poznan · INEA","engine":"librespeed","url":"https://speedtest.kamilszczepanski.com"},{"name":"Frankfurt · Clouvider","engine":"librespeed","url":"https://fra.speedtest.clouvider.net/backend"},{"name":"Amsterdam · Sharktech","engine":"librespeed","url":"https://amsspeed.sharktech.net/backend"},{"name":"Prague · CESNET","engine":"librespeed","url":"https://speedtest.cesnet.cz/backend"},{"name":"Prague · Turris","engine":"librespeed","url":"https://librespeed.turris.cz/backend"},{"name":"Helsinki · DHIG / Hetzner","engine":"librespeed","url":"https://finew.openspeed.org/backend437"},{"name":"Nuremberg · LibreSpeed","engine":"librespeed","url":"https://de4.backend.librespeed.org"}];
 const lang = ((document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('ru'));
 const tr = (en, ru) => lang ? ru : en;
 const call = (args) => fs.exec(helper, args).then(r => {
@@ -54,7 +53,7 @@ return view.extend({
         const route=el('div',{'style':'overflow-wrap:anywhere;opacity:.85'},'—');
         const rows=[['download_mbit',tr('Download','Загрузка'),'Mbit/s'],['upload_mbit',tr('Upload','Отдача'),'Mbit/s'],['ping_ms',tr('HTTP latency','HTTP-задержка'),'ms'],['jitter_ms',tr('Jitter','Джиттер'),'ms'],['failed_probes',tr('Failed HTTP probes','Ошибки HTTP-проб'),'']];
         const metrics=rows.map(([k,label,unit])=>{let n=el('strong',{'style':'font-size:1.2rem'},'—');return {k,unit,n,row:el('div',{'class':'st-metric'},[el('span',{},label),n])};});
-        const modes=['direct','vpn'].map(m=>button(m.toUpperCase(),()=>{selected=m;updateCooldown(lastState);syncButtons();},false));
+        const modes=['direct','vpn'].map(m=>button(m.toUpperCase(),()=>{selected=m;syncButtons();},false));
         const start=button(tr('Start','Начать'),()=>command('start'),true);
         const stop=button(tr('Stop','Остановить'),()=>command('stop'),false);
         // A lost RPC response does not mean the test stopped. Never retry a start
@@ -117,13 +116,10 @@ return view.extend({
                 animateGauge(0,500);
             }
         }
-        function updateCooldown(s){
-            retryAfter=Math.max(0,Number(s['retry_after_'+selected]??s.retry_after)||0);
-            text(cooldownNotice,retryAfter>0?tr('Server rate limit (HTTP 429). Selected server(s) paused for ','Сервер ограничил запросы (HTTP 429). Выбранный сервер или все операторы на паузе ещё ')+retryAfter+tr(' s.',' сек.'):'');
-        }
         function show(s){
             const wasBusy=busy;busy=!!s.busy;const r=s.state||{};
-            updateCooldown(s);
+            retryAfter=Math.max(0,Number(s.retry_after)||0);
+            text(cooldownNotice,retryAfter>0?tr('Server rate limit (HTTP 429). Selected server(s) paused for ','Сервер ограничил запросы (HTTP 429). Выбранный сервер или все операторы на паузе ещё ')+retryAfter+tr(' s.',' сек.'):'');
             updateGauge(r,wasBusy);
             text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(r.status==='error'?tr('Failed','Ошибка'):r.status==='cancelled'?tr('Cancelled','Отменено'):(stageNames[r.stage]||tr('Ready','Готов'))));
             text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');
@@ -155,10 +151,7 @@ return view.extend({
         const settings=el('section',{'class':'cbi-section','style':'display:none'},[]);
         const cfg=(k,d)=>uci.get('speedtest-ng-plus','main',k)||d;
         const engine=el('select',{'class':'cbi-input-select'},[el('option',{'value':'auto'},tr('Automatic','Автоматически')),el('option',{'value':'cloudflare'},'Cloudflare'),el('option',{'value':'librespeed'},'LibreSpeed')]);engine.value=cfg('backend','auto');
-        let configuredBase=cfg('base',serverPresets[0].url);
-        if(!engine.value)engine.value='auto';
-        if(engine.value==='auto')configuredBase=serverPresets[0].url;
-        const base=el('input',{'class':'cbi-input-text','type':'url','autocomplete':'off','value':configuredBase});
+        const base=el('input',{'class':'cbi-input-text','type':'url','autocomplete':'off','value':cfg('base','https://speed.cloudflare.com')});
         const preset=el('select',{'class':'cbi-input-select'},[
             el('option',{'value':'auto'},tr('Automatic','Автоматически')),
             ...serverPresets.map((s,i)=>el('option',{'value':String(i)},s.name)),
@@ -174,7 +167,7 @@ return view.extend({
             else if(preset.value!=='custom'){const s=serverPresets[Number(preset.value)];if(s){engine.value=s.engine;base.value=s.url;}}
             else if(engine.value!=='librespeed'){engine.value='librespeed';base.value='';}
         });
-        engine.addEventListener('change',()=>{base.value=engine.value==='librespeed'?'':engine.value==='cloudflare'?'https://speed.cloudflare.com':serverPresets[0].url;syncPreset();});
+        engine.addEventListener('change',()=>{base.value=engine.value==='librespeed'?'':'https://speed.cloudflare.com';syncPreset();});
         base.addEventListener('input',syncPreset);
         const port=el('input',{'class':'cbi-input-text','type':'number','min':'1','max':'65535','value':cfg('proxy_port','17890')});
         const user=el('input',{'class':'cbi-input-text','autocomplete':'off','value':cfg('proxy_user','')});
@@ -183,7 +176,7 @@ return view.extend({
         const settingsNotice=el('div',{'role':'status','style':'margin:10px 0'},'');
         const saveSettings=button(tr('Save','Сохранить'),async()=>{
             if(busy||pending||unknown){text(settingsNotice,tr('Stop the test first','Сначала останови тест'));return;}
-            const url=engine.value==='librespeed'?base.value.trim():engine.value==='cloudflare'?'https://speed.cloudflare.com':serverPresets[0].url;
+            const url=engine.value==='librespeed'?base.value.trim():serverPresets[0].url;
             if(!/^https:\/\/[^\s/?#@]+(?:\/[^\s?#@]*)?$/.test(url)||!port.checkValidity()){text(settingsNotice,tr('Enter a valid HTTPS backend and port','Укажи корректный HTTPS-адрес и порт'));return;}
             pending=true;syncButtons();saveSettings.disabled=true;
             try{
