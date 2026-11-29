@@ -11,7 +11,9 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         self.server.get_count+=1
         if self.server.rate_limit and (self.path.startswith('/__down?bytes=50000000') or '/garbage' in self.path):
             self.send_response(429); self.send_header('Retry-After','180'); self.send_header('Content-Length','0'); self.end_headers(); return
-        if self.path.startswith('/cdn-cgi/trace'):
+        if self.path.startswith('/backend-servers/servers.php'):
+            self.respond(json.dumps(getattr(self.server,'catalog',[])).encode())
+        elif self.path.startswith('/cdn-cgi/trace'):
             self.respond(f'ip={self.server.ip}\ncolo=TEST\n'.encode())
         elif '/getIP' in self.path:
             self.respond(json.dumps({'processedString':self.server.ip+' - Test ISP'}).encode())
@@ -19,13 +21,13 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             if getattr(self.server,'fail_download',False):
                 self.send_response(503); self.send_header('Content-Length','0'); self.end_headers(); return
             self.server.download_requests+=1
-            size=32*1048576 if 'ckSize=32&' in self.path else 50000000
+            size=32*1048576 if 'ckSize=32&' in self.path else 100*1048576 if 'ckSize=100&' in self.path else 50000000
             self.send_response(200); self.send_header('Content-Length',str(size)); self.end_headers()
             with self.server.upload_lock:
                 self.server.active_downloads+=1
                 self.server.peak_downloads=max(self.server.peak_downloads,self.server.active_downloads)
             try:
-                time.sleep(.03)
+                time.sleep(.36)
                 buf=b'x'*65536; rem=size
                 while rem:
                     n=min(rem,len(buf)); self.wfile.write(buf[:n]); rem-=n
@@ -58,7 +60,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
                 self.close_connection=True
                 return
             # Make overlapping requests observable, without changing their bytes.
-            time.sleep(.03)
+            time.sleep(.36)
             while rem:
                 b=self.rfile.read(min(rem,65536))
                 if not b: break
@@ -105,7 +107,7 @@ class Socks(socketserver.BaseRequestHandler):
 def start(server): threading.Thread(target=server.serve_forever,daemon=True).start();return server
 with tempfile.TemporaryDirectory() as tmp:
     d=pathlib.Path(tmp); key=d/'key.pem'; cert=d/'cert.pem'
-    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:speedtest.59telecom.ru,DNS:st-mc.prits.ru,DNS:speedtest.galsnet.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru,DNS:spd-rudp.hostkey.ru,DNS:www.librespeed.fi,DNS:speed.fs-it.systems,DNS:ams.speedtest.clouvider.net,DNS:speedtest.cesnet.cz,DNS:amsspeed.sharktech.net,DNS:librespeed.turris.cz,DNS:fra.speedtest.clouvider.net,DNS:speed.cloudflare.com','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:speedtest.59telecom.ru,DNS:st-mc.prits.ru,DNS:speedtest.galsnet.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru,DNS:spd-rudp.hostkey.ru,DNS:www.librespeed.fi,DNS:speed.fs-it.systems,DNS:ams.speedtest.clouvider.net,DNS:speedtest.cesnet.cz,DNS:amsspeed.sharktech.net,DNS:librespeed.turris.cz,DNS:fra.speedtest.clouvider.net,DNS:speed.cloudflare.com,DNS:librespeed.org,DNS:catalog.example.test','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
         s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.download_requests=0;s.rejected_posts=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.active_downloads=0;s.peak_downloads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
@@ -120,16 +122,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
     assert all(50000000<=r['download_bytes']<=800000000 and (r['download_bytes']%50000000==0 or r.get('download_window_limited')==1) and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%1000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
-    assert [r['download_streams'] for r in records]==[4,1],records
-    assert [r['upload_streams'] for r in records]==[4,4],records
+    assert [r['download_streams'] for r in records]==[4,6],records
+    assert [r['upload_streams'] for r in records]==[4,3],records
     assert [r['upload_initial_chunk_bytes'] for r in records]==[16000000,8000000],records
     assert all(r['upload_bytes']<=r['upload_attempted_bytes']<=640000000 for r in records)
-    assert direct.peak_downloads>=2 and vpn.peak_downloads==1
+    assert direct.peak_downloads>=2 and vpn.peak_downloads>=2
     assert direct.peak_uploads>=2 and vpn.peak_uploads>=2
     for r in records:
         for phase in ('download','upload'):
             assert abs(r[phase+'_mbit']-r[phase+'_bytes']*8/r[phase+'_seconds']/1e6)<1e-6
-    print('PASS: real parallel DIRECT download, single VPN download, parallel uploads, stream metadata and byte accounting')
+    print('PASS: real parallel DIRECT and staggered VPN download, parallel uploads, stream metadata and byte accounting')
     print('Peak host RSS for comparison:',(d/'rss').read_text().strip(),'KiB')
     assert run('vpn','librespeed')==0 and state()['exit_ip']=='203.0.113.20'
     print('PASS: LibreSpeed JSON exit IP and transfers')
@@ -213,10 +215,12 @@ with tempfile.TemporaryDirectory() as tmp:
     before=direct.get_count
     assert run('direct','auto')==0,state()
     assert direct.get_count==before,'automatic selection contacted rate-limited operator'
+    vpn.catalog=[{'server':'https://www.librespeed.fi/','dlURL':'backend/garbage.php','ulURL':'backend/empty.php','pingURL':'backend/empty.php','getIpURL':'backend/getIP.php'},{'server':'https://catalog.example.test/','dlURL':'special/garbage.php','ulURL':'post/empty.php','pingURL':'latency/empty.php','getIpURL':'who/getIP.php'}]
     auto_socks.targets['www.librespeed.fi']=vpn.server_port
     auto_socks.targets['speed.fs-it.systems']=vpn.server_port
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://speed.cloudflare.com',state()
+    assert json.loads((runtime/'vpn-catalog.json').read_text())==vpn.catalog
     (runtime/'cooldown-cloudflare').write_text(str(int(time.time())+180))
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://www.librespeed.fi/backend',state()
@@ -227,7 +231,10 @@ with tempfile.TemporaryDirectory() as tmp:
     (runtime/'cooldown-cloudflare').unlink()
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://speed.fs-it.systems/backend',state()
-    print('PASS: Russian DIRECT priority; VPN Helsinki priority and Frankfurt fallback; last successful server; HTTP failure and 429 failover')
+    (runtime/'last-success-vpn-v2').write_text(f'{int(time.time())} librespeed https://catalog.example.test/special')
+    assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
+    assert state()['server']=='https://catalog.example.test/special',state()
+    print('PASS: dynamic cached catalog, individual URL resolution, automatic fallback and last-success')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
     (runtime/'cooldown').unlink()
@@ -237,8 +244,8 @@ with tempfile.TemporaryDirectory() as tmp:
     vpn.slow_vpn=True
     before=vpn.download_requests
     assert run('vpn','librespeed')==0,state()
-    limited=state();assert limited['download_window_limited']==1 and 0<limited['download_bytes']<50000000 and 9.8<=limited['download_seconds']<=11.5 and limited['upload_mbit']>0,limited
-    assert vpn.download_requests==before+1
+    limited=state();assert limited['download_window_limited']==1 and 0<limited['download_bytes']<100000000 and 9.8<=limited['download_seconds']<=11.5 and limited['upload_mbit']>0,limited
+    assert 2<=vpn.download_requests-before<=6
     assert abs(limited['download_mbit']-limited['download_bytes']*8/limited['download_seconds']/1e6)<1e-6
     vpn.slow_vpn=False
     print('PASS: timed VPN download counts actual partial HTTP bytes and proceeds to upload')

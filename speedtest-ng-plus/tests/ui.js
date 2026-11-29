@@ -43,6 +43,7 @@ const view=new Function('view','fs','ui','uci','E','document','navigator','windo
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Helsinki · Hetzner · VPN'));
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Prits · RU'));
  assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Rome · GARR · VPN'));
+ assert.ok(nodes.some(n=>n.tag==='option'&&n.textContent==='Tokyo · A573 · VPN'));
  const vector=new Function(source.slice(source.indexOf('function vector'),source.indexOf('return view.extend'))+';return vector;')();
  for(let row=0;row<6;row++)for(let v of [0,1,10,250,499,500,1000]){
   const parts=vector(v,500,row);assert.equal(parts.join('').length,60);

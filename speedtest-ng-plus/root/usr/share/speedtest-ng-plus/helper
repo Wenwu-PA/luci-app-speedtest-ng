@@ -14,7 +14,7 @@ load_endpoint() {
    host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
    if [ "${1:-direct}" = vpn ] && [ "$backend" = iperf3 ]; then backend=auto; fi
    if [ "${1:-direct}" != vpn ]; then
-     case "$host" in lon.speedtest.clouvider.net|st-be-rm2.infra.garr.it|speedtest1.sox.rs|speed1.e-caps.net|argalasti.skoultsos.eu|nyc.speedtest.clouvider.net|librespeed-dtw.rackgenius.com|mispeed.rackgenius.com|www.librespeed.fi|speed.fs-it.systems|ams.speedtest.clouvider.net|speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
+     case "$host" in speedtest.kamilszczepanski.com|atl.speedtest.clouvider.net|chispeed.sharktech.net|denspeed.sharktech.net|lasspeed.sharktech.net|la.speedtest.clouvider.net|laxspeed.sharktech.net|librespeed.a573.net|lon.speedtest.clouvider.net|st-be-rm2.infra.garr.it|speedtest1.sox.rs|speed1.e-caps.net|argalasti.skoultsos.eu|nyc.speedtest.clouvider.net|librespeed-dtw.rackgenius.com|mispeed.rackgenius.com|www.librespeed.fi|speed.fs-it.systems|ams.speedtest.clouvider.net|speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
      [ "$backend" != cloudflare ] || backend=auto
    fi
    if [ "$backend" = auto ]; then
@@ -25,7 +25,7 @@ load_endpoint() {
 }
 cooldown() {
    load_endpoint "${1:-direct}"
-   if [ "$backend" = auto-direct ] || [ "$backend" = iperf3 ]; then echo 0; return; fi
+   if [ "$backend" = auto-direct ] || [ "$backend" = iperf3 ] || { [ "${1:-direct}" = vpn ] && [ "$backend" = auto ]; }; then echo 0; return; fi
    address=$base
    host=${address#https://}
    host=${host%%/*}
@@ -41,6 +41,7 @@ cooldown() {
      argalasti.skoultsos.eu) key=cosmote;;
      librespeed-dtw.rackgenius.com) key=rackgenius;;
      mispeed.rackgenius.com) key=rackgenius;;
+     librespeed.a573.net) key=a573;;
      speed.cloudflare.com) key=cloudflare;;
      fast.kabi.tk) key=kabi;;
      finew.openspeed.org) key=dhig;;
