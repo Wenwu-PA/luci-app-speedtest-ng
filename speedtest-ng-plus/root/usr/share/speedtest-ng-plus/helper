@@ -27,14 +27,27 @@ cooldown() {
      *.backend.librespeed.org) key=librespeed;;
      *) key=custom;;
    esac
-   [ "$backend" != auto ] || key=auto
-   max=0; now=$(date +%s)
-   for file in "$D/cooldown" "$D/cooldown-$key"; do
+   now=$(date +%s)
+   read_until() {
      until=0
-     if [ -s "$file" ]; then read -r until < "$file" || until=0; fi
+     if [ -s "$1" ]; then read -r until < "$1" || until=0; fi
      case "$until" in ''|*[!0-9]*) until=0;; esac
-     if [ "$until" -gt "$max" ]; then max=$until; fi
-   done
+   }
+   # Preserve the old shared cooldown until it expires; the obsolete
+   # cooldown-auto flag from 0.1.10 is redundant with its operator file.
+   read_until "$D/cooldown"; shared=$until
+   if [ "$backend" = auto ]; then
+     earliest=
+     for key in cloudflare kabi librespeed inea clouvider sharktech cesnet turris dhig; do
+       read_until "$D/cooldown-$key"
+       if [ "$until" -le "$now" ]; then earliest=0; break; fi
+       if [ -z "$earliest" ] || [ "$until" -lt "$earliest" ]; then earliest=$until; fi
+     done
+     max=${earliest:-0}
+   else
+     read_until "$D/cooldown-$key"; max=$until
+   fi
+   if [ "$shared" -gt "$max" ]; then max=$shared; fi
    if [ "$max" -gt "$now" ]; then echo "$((max-now))"; else echo 0; fi
 }
 case "${1:-}" in

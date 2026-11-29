@@ -57,12 +57,13 @@ class Socks(socketserver.BaseRequestHandler):
         try:
             ver,n=read(2); read(n); assert ver==5
             self.request.sendall(b'\x05\x00'); ver,cmd,_,kind=read(4); assert ver==5 and cmd==1
-            if kind==3: read(read(1)[0])
+            host=None
+            if kind==3: host=read(read(1)[0]).decode('ascii')
             elif kind==1: read(4)
             elif kind==4: read(16)
             else: raise ValueError('bad address type')
             read(2)
-            with socket.create_connection(('127.0.0.1',self.server.target)) as peer:
+            with socket.create_connection(('127.0.0.1',getattr(self.server,'targets',{}).get(host,self.server.target))) as peer:
                 self.request.sendall(b'\x05\x00\x00\x01'+b'\x00'*6)
                 while True:
                     ready,_,_=select.select([self.request,peer],[],[],5)
@@ -76,7 +77,7 @@ class Socks(socketserver.BaseRequestHandler):
 def start(server): threading.Thread(target=server.serve_forever,daemon=True).start();return server
 with tempfile.TemporaryDirectory() as tmp:
     d=pathlib.Path(tmp); key=d/'key.pem'; cert=d/'cert.pem'
-    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:speed.cloudflare.com,DNS:fast.kabi.tk','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
         s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
@@ -132,6 +133,26 @@ with tempfile.TemporaryDirectory() as tmp:
     (runtime/'cooldown-cloudflare').unlink()
     direct.rate_limit=False
     print('PASS: HTTP 429 respects Retry-After and stops requests across routes')
+    # Route the actual automatic catalog names to local TLS fixtures.
+    auto_socks=Relay(('127.0.0.1',0),Socks)
+    auto_socks.target=vpn.server_port
+    auto_socks.targets={'speed.cloudflare.com':direct.server_port,'fast.kabi.tk':vpn.server_port}
+    start(auto_socks);env['SPEEDTEST_DIRECT_PORT']=str(auto_socks.server_address[1])
+    direct.rate_limit=True
+    (runtime/'cooldown-auto').write_text(str(int(time.time())+180))
+    assert run('direct','auto')==0,state()
+    assert state()['server']=='https://fast.kabi.tk' and state()['backend']=='librespeed',state()
+    assert (runtime/'cooldown-cloudflare').exists()
+    assert not (runtime/'cooldown-kabi').exists()
+    before=direct.get_count
+    assert run('direct','auto')==0,state()
+    assert direct.get_count==before,'automatic selection contacted rate-limited operator'
+    print('PASS: automatic failover on 429 and subsequent tests skip cooled-down operator')
+    del env['SPEEDTEST_DIRECT_PORT']
+    (runtime/'cooldown-auto').unlink()
+    (runtime/'cooldown-cloudflare').unlink()
+    direct.rate_limit=False
+    auto_socks.shutdown();auto_socks.server_close()
     direct.slow=True
     p=subprocess.Popen(command('direct'),env=env)
     try:

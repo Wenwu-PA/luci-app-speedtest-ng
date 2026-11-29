@@ -119,7 +119,7 @@ return view.extend({
         function show(s){
             const wasBusy=busy;busy=!!s.busy;const r=s.state||{};
             retryAfter=Math.max(0,Number(s.retry_after)||0);
-            text(cooldownNotice,retryAfter>0?tr('Server rate limit (HTTP 429). This server is paused for ','Сервер ограничил запросы (HTTP 429). Этот сервер доступен через ')+retryAfter+tr(' s.',' сек.'):'');
+            text(cooldownNotice,retryAfter>0?tr('Server rate limit (HTTP 429). Selected server(s) paused for ','Сервер ограничил запросы (HTTP 429). Выбранный сервер или все операторы на паузе ещё ')+retryAfter+tr(' s.',' сек.'):'');
             updateGauge(r,wasBusy);
             text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(r.status==='error'?tr('Failed','Ошибка'):r.status==='cancelled'?tr('Cancelled','Отменено'):(stageNames[r.stage]||tr('Ready','Готов'))));
             text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');

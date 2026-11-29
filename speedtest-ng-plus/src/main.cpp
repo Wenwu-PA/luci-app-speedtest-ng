@@ -37,7 +37,6 @@ static void save(const string &path,json_object *o){string tmp=path+".new"; if(j
 static void publish(){save(dir+"/status.json",state);}
 struct RateLimited : runtime_error { using runtime_error::runtime_error; };
 // The same operator's endpoints share a cooldown across DIRECT and VPN.
-static bool automatic_selection=false;
 static string cooldown_key(const string &url){
  const auto end=url.find('/',8);
  string host=url.substr(8,end==string::npos?string::npos:end-8);
@@ -61,7 +60,7 @@ static long long remaining_file(const string &name){
  return until>now?until-now:0;
 }
 static long long cooldown_remaining(){
- return max(remaining_file("cooldown"),remaining_file("cooldown-"+(backend=="auto"?string("auto"):cooldown_key(base))));
+ return max(remaining_file("cooldown"),backend=="auto"?0LL:remaining_file("cooldown-"+cooldown_key(base)));
 }
 static void check_cooldown(){
  const auto left=cooldown_remaining();
@@ -79,7 +78,6 @@ static void check_rate_limit(CURL *h,long code){
  const long long delay=max(120LL,static_cast<long long>(retry));
  const long long until=now+min(delay,numeric_limits<long long>::max()-now);
  save_cooldown(cooldown_key(base),until);
- if(automatic_selection)save_cooldown("auto",until);
  throw RateLimited("HTTP 429: server rate limit; retry after "+to_string(delay)+" seconds");
 }
 static bool cancelled(){return access((dir+"/cancel").c_str(),F_OK)==0;}
@@ -225,12 +223,13 @@ static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connec
 static void auto_endpoint(const string &selected){
  // Cloudflare was reachable on both routes in previous measurements. Try it first.
  const vector<pair<string,string>> candidates={{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://fast.kabi.tk"},{"librespeed","https://lt1.backend.librespeed.org"},{"librespeed","https://speedtest.kamilszczepanski.com"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://finew.openspeed.org/backend437"},{"librespeed","https://de4.backend.librespeed.org"}};
- for(const auto &candidate:candidates){backend=candidate.first;base=candidate.second;if(cooldown_remaining()>0)continue;bool ok=true;
+ bool eligible=false;
+ for(const auto &candidate:candidates){backend=candidate.first;base=candidate.second;if(cooldown_remaining()>0)continue;eligible=true;bool ok=true;
   vector<string> routes=selected=="compare"?vector<string>{"direct","vpn"}:vector<string>{selected};
-  for(const auto &m:routes){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"server",base);put(state,"status","running");phase("route");try{exit_ip();request(bust(backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php"));}catch(const RateLimited &){throw;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}}
+  for(const auto &m:routes){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"server",base);put(state,"status","running");phase("route");try{exit_ip();request(bust(backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php"));}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/route] "<<backend<<" "<<base<<": "<<e.what()<<'\n';ok=false;break;}}
   if(ok)return;
  }
- throw runtime_error("No reachable HTTPS test endpoint. Check local routes or select a LibreSpeed backend.");
+ throw runtime_error(eligible?"No reachable HTTPS test endpoint. Check local routes or select a LibreSpeed backend.":"All test operators are cooling down. Try again after the indicated pause.");
 }
 // Detach the worker from rpcd's process and inherited descriptors; preserve flock fd 9.
 static int detach_worker(){
@@ -247,8 +246,8 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
  if(const char *d=getenv("SPEEDTEST_DIRECT_PORT")){string v=d;if(v.empty()||v.size()>5||v.find_first_not_of("0123456789")!=string::npos||stoi(v)<1||stoi(v)>65535)return 2;direct_proxy="socks5h://127.0.0.1:"+v;}
  umask(0077);if(detach){int r=detach_worker();if(r!=0)return r>0?0:2;}curl_global_init(CURL_GLOBAL_DEFAULT);int rc=0;
  try {
-  mode=selected;stage="route";automatic_selection=backend=="auto";check_cooldown();
-  if(backend=="auto")auto_endpoint(selected);
+  mode=selected;stage="route";const bool automatic_selection=backend=="auto";check_cooldown();
+  if(automatic_selection)auto_endpoint(selected);
   if(selected=="compare"){
    string a,b,directError;
    try{a=run("direct");record();}catch(const RateLimited &){throw;}catch(const exception&e){if(cancelled())throw;directError=e.what();put(state,"error",directError);put(state,"status","error");record();publish();}
@@ -256,7 +255,16 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
    if(!a.empty()&&a==b)put(state,"warning","Same exit IP: VPN route not confirmed");
    else if(!directError.empty())put(state,"warning","DIRECT failed: "+directError+"; VPN route not independently compared");
    record();publish();
-  }else{run(selected);record();}
+  }else{
+   try{run(selected);}
+   catch(const RateLimited &e){
+    if(!automatic_selection||cancelled())throw;
+    cerr<<stamp()<<" ["<<mode<<"/"<<stage<<"] "<<base<<": "<<e.what()<<"; selecting an independent server once\n";
+    // Re-measure both phases on one new endpoint; never combine partial results.
+    auto_endpoint(selected);run(selected);
+   }
+   record();
+  }
  }catch(const exception&e){if(!cancelled())cerr<<stamp()<<" ["<<mode<<"/"<<stage<<"] "<<e.what()<<'\n';if(!state)state=json_object_new_object();put(state,"error",e.what());put(state,"status",cancelled()?"cancelled":"error");try{publish();}catch(...){}rc=1;}
  if(connection)curl_easy_cleanup(connection);
  if(state)json_object_put(state);
