@@ -80,7 +80,7 @@ class Socks(socketserver.BaseRequestHandler):
 def start(server): threading.Thread(target=server.serve_forever,daemon=True).start();return server
 with tempfile.TemporaryDirectory() as tmp:
     d=pathlib.Path(tmp); key=d/'key.pem'; cert=d/'cert.pem'
-    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:spd-rudp.hostkey.ru,DNS:speedtest.59telecom.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:spd-rudp.hostkey.ru,DNS:speedtest.59telecom.ru,DNS:test.ppcom.ru,DNS:speedtest.intercon.ru,DNS:speed.cloudflare.com','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     def endpoint(ip):
         s=QuietHTTP(('127.0.0.1',0),Endpoint);s.daemon_threads=True;s.ip=ip;s.slow=False;s.rate_limit=False;s.get_count=0;s.upload_lock=threading.Lock();s.active_uploads=0;s.peak_uploads=0;s.socket=ctx.wrap_socket(s.socket,server_side=True);return start(s)
@@ -165,7 +165,10 @@ with tempfile.TemporaryDirectory() as tmp:
     before=direct.get_count
     assert run('direct','auto')==0,state()
     assert direct.get_count==before,'automatic selection contacted rate-limited operator'
-    print('PASS: Russian fixed priority; no fallback traffic on success; HTTP failure and 429 failover')
+    auto_socks.targets['speed.cloudflare.com']=vpn.server_port
+    assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
+    assert state()['server']=='https://speed.cloudflare.com',state()
+    print('PASS: Russian DIRECT priority; VPN foreign fallback; no fallback traffic on success; HTTP failure and 429 failover')
     del env['SPEEDTEST_DIRECT_PORT']
     (runtime/'cooldown-auto').unlink()
     (runtime/'cooldown').unlink()

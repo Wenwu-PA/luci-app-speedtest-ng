@@ -11,11 +11,16 @@ get() { uci -q get "speedtest-ng-plus.main.$1" || :; }
 load_endpoint() {
    backend=$(get backend); base=$(get base)
    host=${base#https://}; host=${host%%/*}
-   case "$host" in speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
-   if [ "$backend" = auto ] || [ "$backend" = cloudflare ]; then backend=auto; base=https://spd-rudp.hostkey.ru; fi
+   host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+   if [ "${1:-direct}" != vpn ]; then
+     case "$host" in speed.cloudflare.com|fast.kabi.tk|lt1.backend.librespeed.org|speedtest.kamilszczepanski.com|fra.speedtest.clouvider.net|amsspeed.sharktech.net|speedtest.cesnet.cz|librespeed.turris.cz|finew.openspeed.org|de4.backend.librespeed.org) backend=auto;; esac
+     [ "$backend" != cloudflare ] || backend=auto
+   fi
+   if [ "$backend" = auto ]; then base=https://spd-rudp.hostkey.ru; fi
+   if [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
 }
 cooldown() {
-   load_endpoint
+   load_endpoint "${1:-direct}"
    address=$base
    host=${address#https://}
    host=${host%%/*}
@@ -45,7 +50,9 @@ cooldown() {
    # Obsolete unscoped cooldown files cannot block independent operators.
    if [ "$backend" = auto ]; then
      earliest=
-     for key in hostkey 59telecom ppcom intercon; do
+     keys='hostkey 59telecom ppcom intercon'
+     [ "${1:-direct}" != vpn ] || keys="$keys cloudflare kabi librespeed inea clouvider sharktech cesnet turris dhig"
+     for key in $keys; do
        read_until "$D/cooldown-$key"
        if [ "$until" -le "$now" ]; then earliest=0; break; fi
        if [ -z "$earliest" ] || [ "$until" -lt "$earliest" ]; then earliest=$until; fi
@@ -62,7 +69,8 @@ case "${1:-}" in
    (flock -n 9) 9>"$D/lock" || busy=true
    integrated=false
    [ ! -f /etc/config/forkop ] || integrated=true
-   printf '{"busy":%s,"retry_after":%s,"forkop":%s,"state":' "$busy" "$(cooldown)" "$integrated"
+   cd_direct=$(cooldown direct); cd_vpn=$(cooldown vpn)
+   printf '{"busy":%s,"retry_after":%s,"retry_after_direct":%s,"retry_after_vpn":%s,"forkop":%s,"state":' "$busy" "$cd_direct" "$cd_direct" "$cd_vpn" "$integrated"
    if [ -s "$D/status.json" ]; then
      if [ "$busy" = false ] && grep -q '"status":"running"' "$D/status.json"; then
        printf '{"status":"error","error":"Engine exited unexpectedly"}'
@@ -87,7 +95,8 @@ case "${1:-}" in
    flock -n 9 || err 'A test is already running'
    backend=$2; base=$3; port=$4; user=$5; password=$6
    if [ "$backend" = auto ]; then base=https://spd-rudp.hostkey.ru; fi
-   case "$backend" in auto|librespeed) ;; *) err 'Invalid backend';; esac
+   if [ "$backend" = cloudflare ]; then base=https://speed.cloudflare.com; fi
+   case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
    case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
    case "$base" in *'?'*|*'#'*|*'@'*|*' '*) err 'Invalid endpoint';; esac
    case "$port" in ''|*[!0-9]*) err 'Invalid proxy port';; esac
@@ -107,16 +116,16 @@ case "${1:-}" in
    case "$mode" in direct|vpn) ;; *) err 'Invalid mode';; esac
    exec 9>"$D/lock"
    flock -n 9 || err 'A test is already running'
-   left=$(cooldown)
+   left=$(cooldown "$mode")
    [ "$left" -eq 0 ] || err "HTTP 429: server rate limit; retry after $left seconds"
-   load_endpoint; port=$(get proxy_port)
+   load_endpoint "$mode"; port=$(get proxy_port)
    user=$(get proxy_user); password=$(get proxy_password)
    if [ -f /etc/config/forkop ]; then
      /usr/share/speedtest-ng-plus/check-routes || err 'Forkop local routes not ready. Run setup-forkop once.'
      port=27891; user=; password=
      export SPEEDTEST_DIRECT_PORT=27890
    fi
-   case "$backend" in auto|librespeed) ;; *) err 'Invalid backend';; esac
+   case "$backend" in auto|cloudflare|librespeed) ;; *) err 'Invalid backend';; esac
    case "$base" in https://*) ;; *) err 'HTTPS endpoint required';; esac
    case "$port" in ''|*[!0-9]*) err 'Invalid proxy port';; esac
    [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || err 'Invalid proxy port'

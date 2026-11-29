@@ -273,8 +273,10 @@ static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connec
  measure_upload(ul);
  put(state,"stage","done");put(state,"status","done");publish();return ip;
 }
-// One shared fixed-order Russian catalog; no selection network requests.
-static const vector<string> auto_servers={"https://spd-rudp.hostkey.ru","https://speedtest.59telecom.ru/backend","https://test.ppcom.ru/backend","https://speedtest.intercon.ru/backend"};
+// Fixed queues; no ranking or selection requests.
+using TestEndpoint=pair<string,string>;
+static const vector<TestEndpoint> direct_servers={{"librespeed","https://spd-rudp.hostkey.ru"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"}};
+static const vector<TestEndpoint> vpn_servers={{"librespeed","https://spd-rudp.hostkey.ru"},{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://fast.kabi.tk"},{"librespeed","https://lt1.backend.librespeed.org"},{"librespeed","https://speedtest.kamilszczepanski.com"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://finew.openspeed.org/backend437"},{"librespeed","https://de4.backend.librespeed.org"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"}};
 static bool retryable_endpoint_failure(const exception &e){
  if(cancelled())return false;
  if(dynamic_cast<const RateLimited*>(&e))return cooldown_remaining()>0;
@@ -284,9 +286,10 @@ static bool retryable_endpoint_failure(const exception &e){
         msg=="Exit IP unavailable; route not confirmed"||msg=="Latency: too few successful HTTPS probes"||
         msg=="No completed uploads";
 }
-static bool choose_auto_server(size_t &next){
- while(next<auto_servers.size()){
-  backend="librespeed";base=auto_servers[next++];
+static bool choose_auto_server(size_t &next,const string &selected){
+ const auto &catalog=selected=="vpn"?vpn_servers:direct_servers;
+ while(next<catalog.size()){
+  backend=catalog[next].first;base=catalog[next++].second;
   if(cooldown_remaining()==0)return true;
  }
  return false;
@@ -308,7 +311,7 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
  try {
   mode=selected;stage="route";automatic_selection=backend=="auto";check_cooldown();
   size_t next=0;
-  if(automatic_selection&&!choose_auto_server(next))throw runtime_error("All Russian test operators are cooling down. Try again after the indicated pause.");
+  if(automatic_selection&&!choose_auto_server(next,selected))throw runtime_error("All eligible test operators are cooling down. Try again after the indicated pause.");
   if(selected=="compare"){
    string a,b,directError;
    try{a=run("direct");record();}catch(const RateLimited &){throw;}catch(const exception&e){if(cancelled())throw;directError=e.what();put(state,"error",directError);put(state,"status","error");record();publish();}
@@ -322,7 +325,7 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
     catch(const exception &e){
      if(!automatic_selection||!retryable_endpoint_failure(e))throw;
      const string failed_base=base;
-     if(!choose_auto_server(next))throw;
+     if(!choose_auto_server(next,selected))throw;
      cerr<<stamp()<<" ["<<mode<<"/"<<stage<<"] "<<failed_base<<": "<<e.what()<<"; restarting on "<<base<<'\n';
      // Never combine partial results or repeat a failed endpoint in this test.
     }
