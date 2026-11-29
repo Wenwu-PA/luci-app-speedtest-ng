@@ -30,6 +30,7 @@ static Clock::time_point last, phase_start;
 static curl_off_t phase_bytes=0;
 static constexpr double measurement_seconds=10.0;
 static constexpr int download_chunks=16, upload_chunks=40, upload_streams=4;
+static constexpr int direct_download_streams=4, vpn_upload_streams=6;
 static constexpr curl_off_t upload_chunk_bytes=16000000;
 static double elapsed(Clock::time_point t){return chrono::duration<double>(Clock::now()-t).count();}
 static void put(json_object *o,const char *k,const string &v){json_object_object_add(o,k,json_object_new_string(v.c_str()));}
@@ -139,45 +140,55 @@ static void measure_phase(const string &name,const string &url,curl_off_t upload
   num(state,"live_mbit",rate);publish();
   if(secs>=measurement_seconds)break;
  }
- const double rate=double(phase_bytes)*8/max(elapsed(phase_start),0.000001)/1e6;
+ const double seconds=elapsed(phase_start);
+ const double rate=double(phase_bytes)*8/max(seconds,0.000001)/1e6;
  num(state,upload?"upload_mbit":"download_mbit",rate);
  num(state,upload?"upload_bytes":"download_bytes",phase_bytes);
- num(state,upload?"upload_seconds":"download_seconds",elapsed(phase_start));
+ num(state,upload?"upload_seconds":"download_seconds",seconds);
  num(state,"live_mbit",rate);publish();
 }
-// Four independent HTTP/1.1 uploads in one event loop.
-struct UploadSlot {
+// Concurrent HTTP/1.1 transfers in one event loop (no additional worker threads).
+struct TransferSlot {
  CURL *easy=nullptr; Transfer transfer; char error[CURL_ERROR_SIZE]={}; bool active=false;
 };
-struct UploadPool {
+struct TransferPool {
  CURLM *multi=curl_multi_init();
  curl_slist *headers=nullptr;
- array<UploadSlot,upload_streams> slots{};
- ~UploadPool(){
+ vector<TransferSlot> slots;
+ explicit TransferPool(int streams):slots(static_cast<size_t>(streams)){}
+ ~TransferPool(){
   for(auto &s:slots)if(s.easy){if(s.active&&multi)curl_multi_remove_handle(multi,s.easy);curl_easy_cleanup(s.easy);}
   if(multi)curl_multi_cleanup(multi);
   curl_slist_free_all(headers);
  }
 };
-static void multi_check(CURLMcode rc){if(rc!=CURLM_OK)throw runtime_error(string("Upload event loop: ")+curl_multi_strerror(rc));}
-static void measure_upload(const string &url){
- phase("upload");
+static void multi_check(CURLMcode rc){if(rc!=CURLM_OK)throw runtime_error(string("Transfer event loop: ")+curl_multi_strerror(rc));}
+static void measure_parallel(const string &url,bool upload){
+ check_cooldown();
+ const int streams=upload?(mode=="vpn"?vpn_upload_streams:upload_streams):direct_download_streams;
+ const int max_chunks=upload?upload_chunks:((automatic_selection&&backend=="librespeed")?32:download_chunks);
+ phase(upload?"upload":"download");
  num(state,"target_seconds",measurement_seconds);
- num(state,"upload_streams",upload_streams);
- UploadPool pool;
- if(!pool.multi)throw runtime_error("Upload multi init failed");
- pool.headers=curl_slist_append(nullptr,"Expect:");
- if(!pool.headers)throw runtime_error("Upload header allocation failed");
- multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(upload_streams)));
+ num(state,upload?"upload_streams":"download_streams",streams);
+ TransferPool pool(streams);
+ if(!pool.multi)throw runtime_error("Transfer multi init failed");
+ if(upload){
+  pool.headers=curl_slist_append(nullptr,"Expect:");
+  if(!pool.headers)throw runtime_error("Upload header allocation failed");
+ }
+ multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(streams)));
  int launched=0,active=0,completed=0;
- auto launch=[&](UploadSlot &s){
+ auto launch=[&](TransferSlot &s){
   if(!s.easy)s.easy=curl_easy_init();
-  if(!s.easy)throw runtime_error("Upload init failed");
-  s.transfer=Transfer{};s.transfer.upload=true;s.transfer.remaining=upload_chunk_bytes;
+  if(!s.easy)throw runtime_error("Transfer init failed");
+  s.transfer=Transfer{};s.transfer.upload=upload;s.transfer.remaining=upload?upload_chunk_bytes:0;
   memset(s.error,0,sizeof s.error);
-  configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),upload_chunk_bytes,true,s.error);
+  configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),upload?upload_chunk_bytes:0,true,s.error);
   curl_easy_setopt(s.easy,CURLOPT_NOPROGRESS,1L);
-  curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
+  if(upload)curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
+  // Keep the established DIRECT upload path untouched; tune only new parallel paths.
+  if(!upload)curl_easy_setopt(s.easy,CURLOPT_BUFFERSIZE,262144L);
+  if(upload&&mode=="vpn")curl_easy_setopt(s.easy,CURLOPT_UPLOAD_BUFFERSIZE,262144L);
   multi_check(curl_multi_add_handle(pool.multi,s.easy));
   s.active=true;++active;++launched;
  };
@@ -193,11 +204,12 @@ static void measure_upload(const string &url){
     auto result=msg->data.result;long code=0;curl_off_t bytes=0;
     curl_easy_getinfo(s.easy,CURLINFO_RESPONSE_CODE,&code);
     check_rate_limit(s.easy,code);
-    curl_easy_getinfo(s.easy,CURLINFO_SIZE_UPLOAD_T,&bytes);
+    curl_easy_getinfo(s.easy,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);
     multi_check(curl_multi_remove_handle(pool.multi,s.easy));s.active=false;--active;
-    if(result!=CURLE_OK)throw runtime_error("Upload: "+curl_error(result,s.error));
-    if(code<200||code>=300)throw runtime_error("Upload HTTP "+to_string(code));
-    if(bytes!=upload_chunk_bytes)throw runtime_error("Incomplete upload");
+    if(result!=CURLE_OK)throw runtime_error(stage+": "+curl_error(result,s.error));
+    if(code<200||code>=300)throw runtime_error(stage+" HTTP "+to_string(code));
+    if(upload&&bytes!=upload_chunk_bytes)throw runtime_error("Incomplete upload");
+    if(!upload&&(bytes<1000000||(backend=="cloudflare"&&bytes!=50000000)))throw runtime_error("Incomplete download");
     phase_bytes+=bytes;++completed;
     break;
    }
@@ -206,25 +218,29 @@ static void measure_upload(const string &url){
   // Start new requests only before the target time; finish in-flight POSTs
   // so final throughput excludes unacknowledged or incomplete request bodies.
   if(elapsed(phase_start)<measurement_seconds)
-   for(auto &s:pool.slots)if(!s.active&&launched<upload_chunks)launch(s);
+   for(auto &s:pool.slots)if(!s.active&&launched<max_chunks)launch(s);
   if(elapsed(last)>=0.15||active==0){
    curl_off_t total=phase_bytes;
-   for(auto &s:pool.slots)if(s.active){curl_off_t n=0;curl_easy_getinfo(s.easy,CURLINFO_SIZE_UPLOAD_T,&n);total+=n;}
+   for(auto &s:pool.slots)if(s.active){curl_off_t n=0;curl_easy_getinfo(s.easy,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&n);total+=n;}
    num(state,"live_mbit",double(total)*8/max(elapsed(phase_start),0.000001)/1e6);publish();last=Clock::now();
   }
   if(active>0){int ready=0;multi_check(curl_multi_poll(pool.multi,nullptr,0,100,&ready));}
  }
- if(completed==0)throw runtime_error("No completed uploads");
+ if(completed==0)throw runtime_error(upload?"No completed uploads":"Incomplete download");
  double seconds=elapsed(phase_start),rate=double(phase_bytes)*8/max(seconds,0.000001)/1e6;
- num(state,"upload_mbit",rate);num(state,"upload_bytes",phase_bytes);num(state,"upload_seconds",seconds);num(state,"live_mbit",rate);publish();
+ num(state,upload?"upload_mbit":"download_mbit",rate);
+ num(state,upload?"upload_bytes":"download_bytes",phase_bytes);
+ num(state,upload?"upload_seconds":"download_seconds",seconds);
+ num(state,"live_mbit",rate);publish();
 }
 static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip=exit_ip();put(state,"exit_ip",ip);publish();
  string ping=backend=="cloudflare"?base+"/__down?bytes=0":libre_url("empty");
  phase("latency");vector<double> p;int failed=0;for(int i=0;i<8;i++){try{p.push_back(request(bust(ping)).ms);}catch(const RateLimited &){throw;}catch(const exception &e){if(cancelled())throw;cerr<<stamp()<<" ["<<mode<<"/latency] "<<e.what()<<'\n';++failed;if(failed>=3&&p.empty())throw;}}if(p.size()<3)throw runtime_error("Latency: too few successful HTTPS probes");num(state,"ping_ms",median(p));num(state,"jitter_ms",jitter(p));num(state,"failed_probes",failed);num(state,"probe_count",8);publish();
  string dl=backend=="cloudflare"?base+"/__down?bytes=50000000":libre_url("garbage")+(automatic_selection?"?ckSize=32":"?ckSize=50");
- measure_phase("download",dl,0);
+ if(mode=="direct")measure_parallel(dl,false);
+ else {num(state,"download_streams",1);measure_phase("download",dl,0);}
  string ul=backend=="cloudflare"?base+"/__up":libre_url("empty");
- measure_upload(ul);
+ measure_parallel(ul,true);
  put(state,"stage","done");put(state,"status","done");publish();return ip;
 }
 // Fixed queues; no ranking or selection requests.
