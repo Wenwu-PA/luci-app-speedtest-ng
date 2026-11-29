@@ -19,50 +19,74 @@ const button = (label, fn, primary) => el('button', {'class': 'cbi-button '+(pri
 const text = (n,v) => { n.textContent = v; };
 const stageNames = { route:tr('Route','Маршрут'), latency:tr('Latency','Задержка'), download:tr('Download','Загрузка'), upload:tr('Upload','Отдача'), done:tr('Complete','Готово') };
 
-// ASCII gauge with interpolation in the browser only. No canvas or dependencies.
-function gauge(speed, max) {
-    const w=61,h=16,cx=30,cy=15,rx=29,ry=14,ratio=Math.max(0,Math.min(1,speed/max));
-    const rows=[];
-    for(let y=0;y<h;y++) {
-        let line='';
-        for(let x=0;x<w;x++) {
-            const xx=(x-cx)/rx, yy=(cy-y)/ry, r=Math.sqrt(xx*xx+yy*yy), angle=(Math.PI-Math.atan2(yy,xx))/Math.PI;
-            if(r>.89&&r<1.08)line+=ratio>0&&angle<=ratio?'#':'.';
-            else line+=' ';
-        }
-        rows.push(line);
-    }
-    return rows.join('\n');
+// Vector: 60 columns, five rows; update only text spans, not the DOM tree.
+function vector(speed, max, row) {
+    const n=60, head=Math.max(0,Math.min(n, speed/Math.max(1,max)*n));
+    const lit=Math.ceil(head), hot=lit>0&&head<n?1:0, warm=Math.min(2,lit-hot);
+    return [(row===0||row===4?':':'#').repeat(lit-hot-warm), '+'.repeat(warm),
+        '*'.repeat(hot), '.'.repeat(n-lit)];
 }
 return view.extend({
     load:function(){return Promise.all([uci.load('speedtest-ng-plus'),call(['status']),call(['history'])]);},
     render:function(data){
         let selected='direct', busy=false, currentTab='test', lastHistory=data[2], lastState=data[1];
         const error=el('div',{'role':'alert','style':'margin:8px 0;color:var(--error-color,#d66)'},'');
-        const speed=el('div',{'style':'font-size:2.4rem;font-weight:600;letter-spacing:-.04em'},'—');
-        const arc=el('pre',{'style':'margin:0;background:none;border:0;color:var(--primary-color,#7898db);font:clamp(6px,1.1vw,13px)/1.05 monospace;white-space:pre;overflow:hidden;text-align:center'},gauge(0,500));
-        const scale=el('div',{'style':'opacity:.65;font-size:.85rem'},'0 — 500 Mbit/s');
+        const speed=el('div',{'class':'st-vector-number'},'0.00');
+        const unit=el('div',{'class':'st-vector-unit'},tr('Mbit/s','Мбит/с'));
+        const cells=Array.from({length:5},()=>[el('span',{'class':'st-vector-fill'}),el('span',{'class':'st-vector-fill'}),el('span',{'class':'st-vector-head'}),el('span',{'class':'st-vector-track'})]);
+        const arc=el('div',{'class':'st-vector-grid','aria-hidden':'true'},cells.map(row=>el('div',{'class':'st-vector-row'},row)));
+        const ticks=Array.from({length:6},(_,i)=>el('span',{},String(i*100)));
+        const scale=el('div',{'class':'st-vector-scale','aria-hidden':'true'},ticks);
+        const vectorBox=el('div',{'class':'st-vector-box'},[arc,scale]);
+        const connectionNotice=el('div',{'role':'status','style':'margin:8px 0;color:var(--error-color,#d66)'},'');
+        let pending=false, unknown=false, inFlight=null, historyDirty=false;
         const stage=el('div',{'style':'opacity:.75;margin:4px 0'},tr('Ready','Готов к тесту'));
         const route=el('div',{'style':'overflow-wrap:anywhere;opacity:.85'},'—');
         const rows=[['download_mbit',tr('Download','Загрузка'),'Mbit/s'],['upload_mbit',tr('Upload','Отдача'),'Mbit/s'],['ping_ms',tr('HTTP latency','HTTP-задержка'),'ms'],['jitter_ms',tr('Jitter','Джиттер'),'ms'],['failed_probes',tr('Failed HTTP probes','Ошибки HTTP-проб'),'']];
         const metrics=rows.map(([k,label,unit])=>{let n=el('strong',{'style':'font-size:1.2rem'},'—');return {k,unit,n,row:el('div',{'class':'st-metric'},[el('span',{},label),n])};});
         const modes=['direct','vpn'].map(m=>button(m.toUpperCase(),()=>{selected=m;syncButtons();},false));
-        const start=button(tr('Start','Начать'),()=>{text(error,'');busy=true;syncButtons();call(['start',selected]).then(refresh).catch(e=>{busy=false;text(error,e.message);syncButtons();});},true);
-        const stop=button(tr('Stop','Остановить'),()=>call(['stop']).catch(e=>text(error,e.message)),false);
+        const start=button(tr('Start','Начать'),()=>command('start'),true);
+        const stop=button(tr('Stop','Остановить'),()=>command('stop'),false);
+        // A lost RPC response does not mean the test stopped. Never retry a start
+        // automatically; read actual backend state before unlocking the controls.
+        async function command(action){
+            if(pending||(action==='start'&&(busy||unknown)))return;
+            pending=true;syncButtons();text(error,'');
+            if(action==='start')historyDirty=true;
+            try {
+                if(inFlight)await inFlight;
+                await call(action==='start'?[action,selected]:[action]);
+            } catch(e) {unknown=true;text(connectionNotice,tr('Request interrupted; checking test state. ','Запрос прерван; проверяем состояние теста. ')+e.message);}
+            finally {pending=false;syncButtons();await refresh();}
+        }
         const table=el('div',{'class':'table'});
         function historyView(){
             const header=el('div',{'class':'tr table-titles'},[tr('Time','Время'),tr('Mode','Режим'),tr('Down','Загрузка'),tr('Up','Отдача'),tr('Latency','Задержка'),tr('Exit IP','Внешний IP')].map(x=>el('div',{'class':'th'},x)));
             const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms'),r.exit_ip||'—'].map(x=>el('div',{'class':'td'},x))));
             table.replaceChildren(header,...items);
         }
-        function syncButtons(){modes.forEach((b,i)=>{b.disabled=busy;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=busy;stop.disabled=!busy;}
-        let frame=0, displayed=0, target=0, gaugeMax=500, renderedArc='', lastFrame=0;
+        function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked;stop.disabled=pending||(!busy&&!unknown);}
+        let frame=0, displayed=0, target=-1, gaugeMax=500, lastFrame=0;
         const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
-        function drawGauge(v){displayed=v;const a=gauge(v,gaugeMax);if(a!==renderedArc){text(arc,a);renderedArc=a;}text(speed,fmt(v,'Mbit/s'));}
-        function animateGauge(v,max){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;text(scale,'0 — '+max+' Mbit/s');if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now(),duration=550;lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=32){drawGauge(from+(v-from)*(1-Math.pow(1-p,3)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
+        function drawGauge(v){displayed=v;for(let y=0;y<cells.length;y++){const parts=vector(v,gaugeMax,y);cells[y].forEach((n,i)=>{if(n.textContent!==parts[i])text(n,parts[i]);});}text(speed,v.toFixed(2));}
+        function animateGauge(v,max){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now(),duration=550;lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=32){drawGauge(from+(v-from)*(1-Math.pow(1-p,3)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
         function show(s){busy=!!s.busy;const r=s.state||{};let v=Number(r.live_mbit)||0;if(!busy&&r.status==='done')v=Number(r.download_mbit)||0;const peak=Math.max(v,Number(r.download_mbit)||0,Number(r.upload_mbit)||0);const max=Math.max(500,Math.ceil(peak/250)*250,busy?gaugeMax:500);animateGauge(v,max);text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(stageNames[r.stage]||tr('Ready','Готов'))+(r.status==='cancelled'?' · '+tr('Cancelled','Отменено'):r.status==='error'?' · '+tr('Failed','Ошибка'):''));text(route,[r.server,r.location,r.exit_ip].filter(Boolean).join(' · ')||'—');metrics.forEach(x=>text(x.n,x.k==='failed_probes'?(typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—'):fmt(r[x.k],x.unit)));if(r.error||r.warning)text(error,r.error||r.warning);else if(r.status==='running'||r.status==='done')text(error,'');syncButtons();}
-        function refresh(){return call(['status']).then(s=>{const was=busy;lastState=s;show(s);if(was&&!busy)return call(['history']).then(h=>{lastHistory=h;historyView();});}).catch(e=>{busy=false;syncButtons();text(error,e.message);});}
-        const test=el('div',{},[el('div',{'class':'st-controls'},modes),el('section',{'class':'cbi-section st-box'},[el('div',{'class':'st-layout'},[el('div',{'style':'text-align:center;min-width:0;padding:12px'},[arc,scale,stage,speed]),el('div',{},metrics.map(x=>x.row))]),el('div',{'class':'st-controls'},[start,stop]),el('div',{'class':'st-meta'},[el('strong',{},tr('Endpoint / route','Сервер / маршрут')),route])])]);
+        function refresh(){
+            if(pending)return Promise.resolve();
+            if(inFlight)return inFlight;
+            inFlight=call(['status']).then(async s=>{
+                if(typeof s.busy!=='boolean')throw new Error('Invalid test state');
+                const was=busy;unknown=false;text(connectionNotice,'');lastState=s;show(s);
+                if(was||busy)historyDirty=true;
+                if(!busy&&historyDirty){
+                    try{lastHistory=await call(['history']);historyView();historyDirty=false;}
+                    catch(e){text(connectionNotice,tr('History refresh failed. ','История временно недоступна. ')+e.message);}
+                }
+            }).catch(e=>{unknown=true;syncButtons();text(connectionNotice,tr('Connection interrupted; retrying… ','Связь прервана; повторяем запрос… ')+e.message);})
+            .finally(()=>{inFlight=null;});
+            return inFlight;
+        }
+        const test=el('div',{},[el('div',{'class':'st-controls'},modes),el('section',{'class':'cbi-section st-box'},[el('div',{'class':'st-layout'},[el('div',{'style':'text-align:center;min-width:0;padding:12px'},[stage,speed,unit,vectorBox]),el('div',{},metrics.map(x=>x.row))]),el('div',{'class':'st-controls'},[start,stop]),el('div',{'class':'st-meta'},[el('strong',{},tr('Endpoint / route','Сервер / маршрут')),route])])]);
         const htitle=el('h3',{},tr('History','История'));
         const exportBtn=button(tr('Export JSON','Экспорт JSON'),()=>{const a=document.createElement('a'), url=URL.createObjectURL(new Blob([JSON.stringify(lastHistory,null,2)],{type:'application/json'}));a.href=url;a.download='speedtest-ng-plus.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
         const historyBlock=el('section',{'class':'cbi-section'},[htitle,table,exportBtn]);
@@ -76,11 +100,11 @@ return view.extend({
         const pass=el('input',{'class':'cbi-input-text','type':'password','value':cfg('proxy_password','')});
         // Credentials are saved only in UCI; never included in history or command arguments.
         const field=(label,input)=>el('div',{'class':'st-metric'},[el('label',{},label),input]);
-        settings.append(field(tr('Engine','Движок'),engine),field(tr('HTTPS endpoint / LibreSpeed backend URL','HTTPS-адрес / backend LibreSpeed'),base),field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass),button(tr('Save','Сохранить'),()=>{if(busy){text(error,tr('Stop the test first','Сначала останови тест'));return;}if(!base.value.startsWith('https://')||!port.checkValidity()){text(error,'Invalid endpoint / port');return;}call(['settings',engine.value,base.value,port.value,user.value,pass.value]).then(()=>text(error,tr('Saved','Сохранено'))).catch(e=>text(error,e.message));},true));
+        settings.append(field(tr('Engine','Движок'),engine),field(tr('HTTPS endpoint / LibreSpeed backend URL','HTTPS-адрес / backend LibreSpeed'),base),field(tr('Local SOCKS5 port','Локальный порт SOCKS5'),port),field(tr('Proxy username','Имя пользователя прокси'),user),field(tr('Proxy password','Пароль прокси'),pass),button(tr('Save','Сохранить'),()=>{if(busy||pending||unknown){text(error,tr('Stop the test first','Сначала останови тест'));return;}if(!base.value.startsWith('https://')||!port.checkValidity()){text(error,'Invalid endpoint / port');return;}call(['settings',engine.value,base.value,port.value,user.value,pass.value]).then(()=>text(error,tr('Saved','Сохранено'))).catch(e=>text(error,e.message));},true));
         const tabs=['test','history','settings'].map((t,i)=>button([tr('Speed test','Тест скорости'),tr('History','История'),tr('Settings','Настройки')][i],()=>{currentTab=t;test.style.display=t==='test'?'':'none';settings.style.display=t==='settings'?'':'none';historyBlock.style.display=t==='settings'?'none':'';tabs.forEach((b,j)=>b.className='cbi-button '+(j===i?'cbi-button-action':'cbi-button-neutral'));historyView();},i===0));
-        const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');
+        const style=el('style',{},'.st-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin:12px 0}.st-box{border:1px solid var(--border-color,rgba(128,128,128,.25));padding:1rem;border-radius:4px}.st-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:1.5rem;align-items:center}.st-metric{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:12px 0;border-bottom:1px solid var(--border-color,rgba(128,128,128,.25))}.st-meta{border-top:1px solid var(--border-color,rgba(128,128,128,.25));padding-top:12px}.st-metric input{max-width:55%}.st-vector-number{font-size:clamp(2rem,5vw,3rem);font-weight:600;line-height:1.15;letter-spacing:-.045em;font-variant-numeric:tabular-nums}.st-vector-unit{opacity:.65;font-size:.8rem;margin:4px 0 20px}.st-vector-box{container-type:inline-size;width:100%;max-width:440px;margin:0 auto;padding-bottom:12px}.st-vector-grid{font-family:monospace;font-size:clamp(5px,1vw,12px);font-size:clamp(5px,2.5cqw,12px);line-height:1;letter-spacing:0;width:60ch;margin:auto;white-space:pre;font-weight:600;text-align:left}.st-vector-row{height:1em;white-space:pre}.st-vector-fill{color:var(--primary-color,#729fcb)}.st-vector-head{color:inherit}.st-vector-track{opacity:.19}.st-vector-scale{display:flex;justify-content:space-between;opacity:.65;font-size:.72rem;font-variant-numeric:tabular-nums;margin:10px auto 0;width:92%}@media(max-width:780px){.st-layout{grid-template-columns:1fr}}');
         show(lastState);historyView();poll.add(refresh,1);
-        return el('div',{},[style,el('h2',{},'Speedtest NG+'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),error,test,historyBlock,settings]);
+        return el('div',{},[style,el('h2',{},'Speedtest NG+'),el('div',{},tr('DIRECT and VPN network measurements','Измерение прямого подключения и VPN')),el('div',{'class':'st-controls'},tabs),connectionNotice,error,test,historyBlock,settings]);
     },
     handleSaveApply:null,handleSave:null,handleReset:null
 });

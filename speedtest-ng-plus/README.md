@@ -1,6 +1,6 @@
-# Speedtest NG+ 0.1.2
+# Speedtest NG+ 0.1.3
 
-Native C++17 speed tests with a lightweight LuCI front end. Derived from Speedtest NG, GPL-3.0-only. DIRECT and VPN are independent tests; the old comparison mode is retained only in the engine for compatibility and regression testing. History retains the last 50 measurements. Browser-only interpolation of real speed samples (up to 30 FPS, no additional RPC polling); respects reduced motion and stops at rest.
+Native C++17 speed tests with a lightweight LuCI front end. Derived from Speedtest NG, GPL-3.0-only. DIRECT and VPN are independent tests; the old comparison mode is retained only in the engine for compatibility and regression testing. History retains the last 50 measurements. Vector horizontal ASCII scale; failed status requests retain the last measurement and block duplicate starts until a fresh status arrives. Browser-only interpolation of real speed samples (up to 30 FPS, no additional RPC polling); respects reduced motion and stops at rest.
 
 ## Build and install
 

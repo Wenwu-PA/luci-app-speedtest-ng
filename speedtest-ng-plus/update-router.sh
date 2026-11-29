@@ -3,8 +3,8 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 export JOBS=8
 bash build.sh ipk
-mapfile -t files < <(find dist -maxdepth 1 -type f -name 'luci-app-speedtest-ng-plus*0.1.2*.ipk')
-[[ ${#files[@]} == 1 ]] || { echo "Expected exactly one v0.1.2 IPK" >&2; exit 1; }
+mapfile -t files < <(find dist -maxdepth 1 -type f -name 'luci-app-speedtest-ng-plus*0.1.3*.ipk')
+[[ ${#files[@]} == 1 ]] || { echo "Expected exactly one v0.1.3 IPK" >&2; exit 1; }
 ssh ax6000 'set -eu
 umask 077
 d=$(mktemp -d /tmp/ngplus-update.XXXXXX)
@@ -19,5 +19,5 @@ if [ -f /etc/config/forkop ]; then /usr/share/speedtest-ng-plus/setup-forkop; fi
 rm -f /tmp/luci-indexcache*
 rm -f /var/run/speedtest-ng-plus/status.json /var/run/speedtest-ng-plus/cancel
 /etc/init.d/rpcd restart
-printf "NG+ 0.1.2 ready\n"
+printf "NG+ 0.1.3 ready\n"
 ' < "${files[0]}"
