@@ -73,13 +73,14 @@ with tempfile.TemporaryDirectory() as tmp:
     runtime=d/'run';runtime.mkdir(); history=d/'history.json'; env={**os.environ,'SSL_CERT_FILE':str(cert)}
     def command(mode,engine='cloudflare',port=None):return [BIN,mode,engine,f'https://localhost:{direct.server_port}',str(port or socks.server_address[1]),str(runtime),str(history)]
     def run(mode,engine='cloudflare',port=None):
-        r=subprocess.run(['/usr/bin/time','-f','%M','-o',str(d/'rss')]+command(mode,engine,port),env=env,timeout=90);return r.returncode
+        r=subprocess.run(['/usr/bin/time','-f','%M','-o',str(d/'rss')]+command(mode,engine,port),env=env,timeout=180);return r.returncode
     def state():return json.loads((runtime/'status.json').read_text())
     assert run('compare')==0, state()
     records=json.loads(history.read_text()); assert len(records)==2
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
-    assert all(50000000<=r['download_bytes']<=300000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=160000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
-    print('PASS: DIRECT/VPN comparison via distinct TLS routes, correct payload counts')
+    assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
+    print('PASS: DIRECT/VPN comparison via distinct TLS routes, correct payload counts and 10-second target')
     print('Peak host RSS for comparison:',(d/'rss').read_text().strip(),'KiB')
     assert run('vpn','librespeed')==0 and state()['exit_ip']=='203.0.113.20'
     print('PASS: LibreSpeed JSON exit IP and transfers')
@@ -101,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with socket.socket() as unavailable:
         unavailable.bind(('127.0.0.1',0)); unavailable_port=unavailable.getsockname()[1]
         assert run('vpn',port=unavailable_port)!=0 and state()['status']=='error'
+        assert '(curl ' in state()['error'], state()
     print('PASS: unavailable proxy fails closed')
     direct.slow=True
     p=subprocess.Popen(command('direct'),env=env)

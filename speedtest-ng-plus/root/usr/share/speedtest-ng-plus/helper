@@ -21,7 +21,7 @@ case "${1:-}" in
    printf '}\n'
    ;;
  logs)
-   STNG_LOG=$({ [ ! -f "$D/errors.log" ] || tail -n 100 "$D/errors.log"; [ ! -f "$D/engine.log" ] || tail -n 100 "$D/engine.log"; } | sort | tail -n 100) ucode -e 'printf("%J\n", { log: getenv("STNG_LOG") || "" });'
+   STNG_LOG=$({ [ ! -f "$D/errors.log" ] || tail -n 100 "$D/errors.log"; [ ! -f "$D/engine.log" ] || tail -n 100 "$D/engine.log"; } | sort -u | tail -n 100) ucode -e 'printf("%J\n", { log: getenv("STNG_LOG") || "" });'
    ;;
  history)
    if [ -s "$H" ]; then cat "$H"; else printf '[]\n'; fi
