@@ -3,6 +3,7 @@
 #include <json-c/json.h>
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -30,6 +31,9 @@ static curl_off_t phase_bytes=0;
 static constexpr double measurement_seconds=10.0;
 static constexpr int download_chunks=16, upload_chunks=40, upload_streams=4;
 static constexpr curl_off_t upload_chunk_bytes=16000000;
+static constexpr curl_off_t vpn_upload_chunk_bytes=8000000;
+static constexpr int vpn_upload_chunks=80;
+static constexpr double vpn_live_window=2.0;
 static double elapsed(Clock::time_point t){return chrono::duration<double>(Clock::now()-t).count();}
 static void put(json_object *o,const char *k,const string &v){json_object_object_add(o,k,json_object_new_string(v.c_str()));}
 static void num(json_object *o,const char *k,double v){json_object_object_add(o,k,json_object_new_double(v));}
@@ -153,21 +157,28 @@ struct UploadPool {
 };
 static void multi_check(CURLMcode rc){if(rc!=CURLM_OK)throw runtime_error(string("Upload event loop: ")+curl_multi_strerror(rc));}
 static void measure_upload(const string &url){
+ const bool vpn=mode=="vpn";
+ const auto chunk_bytes=vpn?vpn_upload_chunk_bytes:upload_chunk_bytes;
+ const int max_chunks=vpn?vpn_upload_chunks:upload_chunks;
  phase("upload");
  num(state,"target_seconds",measurement_seconds);
  num(state,"upload_streams",upload_streams);
+ if(vpn)num(state,"upload_chunk_bytes",chunk_bytes);
  UploadPool pool;
  if(!pool.multi)throw runtime_error("Upload multi init failed");
  pool.headers=curl_slist_append(nullptr,"Expect:");
  if(!pool.headers)throw runtime_error("Upload header allocation failed");
  multi_check(curl_multi_setopt(pool.multi,CURLMOPT_MAX_TOTAL_CONNECTIONS,long(upload_streams)));
  int launched=0,active=0,completed=0;
+ deque<pair<double,curl_off_t>> confirmed{{0.0,0}};
+ vector<double> response_wait;
+ double drain_start=-1;
  auto launch=[&](UploadSlot &s){
   if(!s.easy)s.easy=curl_easy_init();
   if(!s.easy)throw runtime_error("Upload init failed");
-  s.transfer=Transfer{};s.transfer.upload=true;s.transfer.remaining=upload_chunk_bytes;
+  s.transfer=Transfer{};s.transfer.upload=true;s.transfer.remaining=chunk_bytes;
   memset(s.error,0,sizeof s.error);
-  configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),upload_chunk_bytes,true,s.error);
+  configure_request(s.easy,s.transfer,bust(url)+"&stream="+to_string(launched),chunk_bytes,true,s.error);
   curl_easy_setopt(s.easy,CURLOPT_NOPROGRESS,1L);
   curl_easy_setopt(s.easy,CURLOPT_HTTPHEADER,pool.headers);
   multi_check(curl_multi_add_handle(pool.multi,s.easy));
@@ -189,7 +200,15 @@ static void measure_upload(const string &url){
     multi_check(curl_multi_remove_handle(pool.multi,s.easy));s.active=false;--active;
     if(result!=CURLE_OK)throw runtime_error("Upload: "+curl_error(result,s.error));
     if(code<200||code>=300)throw runtime_error("Upload HTTP "+to_string(code));
-    if(bytes!=upload_chunk_bytes)throw runtime_error("Incomplete upload");
+    if(bytes!=chunk_bytes)throw runtime_error("Incomplete upload");
+    if(vpn){
+#if LIBCURL_VERSION_NUM >= 0x080a00
+     curl_off_t sent=0,done=0;
+     if(curl_easy_getinfo(s.easy,CURLINFO_POSTTRANSFER_TIME_T,&sent)==CURLE_OK&&sent>0&&
+        curl_easy_getinfo(s.easy,CURLINFO_TOTAL_TIME_T,&done)==CURLE_OK&&done>=sent)
+      response_wait.push_back(double(done-sent)/1000.0);
+#endif
+    }
     phase_bytes+=bytes;++completed;
     break;
    }
@@ -198,17 +217,44 @@ static void measure_upload(const string &url){
   // Start new requests only before the target time; finish in-flight POSTs
   // so final throughput excludes unacknowledged or incomplete request bodies.
   if(elapsed(phase_start)<measurement_seconds)
-   for(auto &s:pool.slots)if(!s.active&&launched<upload_chunks)launch(s);
+   for(auto &s:pool.slots)if(!s.active&&launched<max_chunks)launch(s);
+  if(vpn&&drain_start<0&&(elapsed(phase_start)>=measurement_seconds||launched>=max_chunks))
+   drain_start=elapsed(phase_start);
   if(elapsed(last)>=0.15||active==0){
    curl_off_t total=phase_bytes;
    for(auto &s:pool.slots)if(s.active){curl_off_t n=0;curl_easy_getinfo(s.easy,CURLINFO_SIZE_UPLOAD_T,&n);total+=n;}
-   num(state,"live_mbit",double(total)*8/max(elapsed(phase_start),0.000001)/1e6);publish();last=Clock::now();
+   if(vpn){
+    const double now=elapsed(phase_start);
+    // Report only bytes from successful complete HTTP POSTs, not bytes queued into SOCKS.
+    confirmed.emplace_back(now,phase_bytes);
+    while(confirmed.size()>1&&confirmed[1].first<=now-vpn_live_window)confirmed.pop_front();
+    const double span=now-confirmed.front().first;
+    const double live=now>=vpn_live_window&&span>0?double(phase_bytes-confirmed.front().second)*8/span/1e6:0;
+    num(state,"live_mbit",live);
+    num(state,"upload_local_mbit",double(total)*8/max(now,0.000001)/1e6);
+    num(state,"upload_confirmed_bytes",phase_bytes);
+    num(state,"upload_active_streams",active);
+   }else{
+    num(state,"live_mbit",double(total)*8/max(elapsed(phase_start),0.000001)/1e6);
+   }
+   publish();last=Clock::now();
   }
   if(active>0){int ready=0;multi_check(curl_multi_poll(pool.multi,nullptr,0,100,&ready));}
  }
  if(completed==0)throw runtime_error("No completed uploads");
  double seconds=elapsed(phase_start),rate=double(phase_bytes)*8/max(seconds,0.000001)/1e6;
- num(state,"upload_mbit",rate);num(state,"upload_bytes",phase_bytes);num(state,"upload_seconds",seconds);num(state,"live_mbit",rate);publish();
+ num(state,"upload_mbit",rate);num(state,"upload_bytes",phase_bytes);num(state,"upload_seconds",seconds);
+ if(vpn){
+  num(state,"upload_confirmed_bytes",phase_bytes);
+  num(state,"upload_active_streams",0);
+  num(state,"upload_requests",completed);
+  num(state,"upload_drain_seconds",drain_start<0?0.0:max(0.0,seconds-drain_start));
+  if(!response_wait.empty()){
+   num(state,"upload_response_wait_ms",median(response_wait));
+   num(state,"upload_response_wait_max_ms",*max_element(response_wait.begin(),response_wait.end()));
+  }
+ }
+ num(state,"live_mbit",rate);publish();
 }
 static string run(const string &m){mode=m;if(connection)curl_easy_cleanup(connection);connection=curl_easy_init();if(state)json_object_put(state);state=json_object_new_object();put(state,"mode",m);put(state,"backend",backend);put(state,"timestamp",stamp());put(state,"server",base);put(state,"status","running");phase("route");string ip=exit_ip();put(state,"exit_ip",ip);publish();
  string ping=backend=="cloudflare"?base+"/__down?bytes=0":base+"/empty.php";

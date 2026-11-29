@@ -90,11 +90,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('compare')==0, state()
     records=json.loads(history.read_text()); assert len(records)==2
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
-    assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert 16000000<=records[0]['upload_bytes']<=640000000 and records[0]['upload_bytes']%16000000==0
+    v=records[1]
+    assert v['upload_chunk_bytes']==8000000 and 8000000<=v['upload_bytes']<=640000000
+    assert v['upload_bytes']==v['upload_requests']*8000000==v['upload_confirmed_bytes']
+    assert v['upload_active_streams']==0 and 0<=v['upload_drain_seconds']<=v['upload_seconds']
+    assert abs(v['upload_mbit']-v['upload_bytes']*8/v['upload_seconds']/1e6)<1e-6
+    assert 'upload_chunk_bytes' not in records[0]
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
     assert all(r['upload_streams']==4 for r in records)
     assert direct.peak_uploads>=2 and vpn.peak_uploads>=2
-    print('PASS: real overlapping upload requests on both routes; four-stream metadata')
+    print('PASS: unchanged DIRECT upload; VPN confirmed-byte accounting, smaller POSTs, drain metadata and four streams')
     print('Peak host RSS for comparison:',(d/'rss').read_text().strip(),'KiB')
     assert run('vpn','librespeed')==0 and state()['exit_ip']=='203.0.113.20'
     print('PASS: LibreSpeed JSON exit IP and transfers')
