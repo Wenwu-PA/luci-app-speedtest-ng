@@ -202,6 +202,44 @@ static void iperf_phase(const string &host,const string &port,bool upload,bool s
  num(state,upload?"upload_seconds":"download_seconds",seconds);
  num(state,"live_mbit",rate);publish();
 }
+// Auxiliary HTTPS metadata, never a bandwidth preflight.
+static void iperf_metadata(){
+ const string saved_backend=backend,saved_base=base;
+ backend="librespeed";base="https://speedtest.59telecom.ru/backend";
+ put(state,"metadata_server",base);stage="metadata";put(state,"stage",stage);publish();
+ if(connection)curl_easy_cleanup(connection);
+ connection=curl_easy_init();
+ vector<double> samples;int failed=0,attempted=0;
+ try{
+  if(!connection)throw runtime_error("Metadata curl init failed");
+  if(json_string(state,"exit_ip").empty()){
+   try{
+    auto response=request(bust(libre_url("getIP")),true,0,false,1500);
+    unique_ptr<json_object,decltype(&json_object_put)> obj(json_tokener_parse(response.body.c_str()),json_object_put);
+    string ip=json_string(obj.get(),"processedString");if(ip.empty())ip=response.body;
+    auto sep=ip.find(" - ");if(sep!=string::npos)ip.resize(sep);
+    while(!ip.empty()&&isspace(static_cast<unsigned char>(ip.back())))ip.pop_back();
+    unsigned char addr[16];char normalized[INET6_ADDRSTRLEN];
+    const int family=inet_pton(AF_INET,ip.c_str(),addr)==1?AF_INET:inet_pton(AF_INET6,ip.c_str(),addr)==1?AF_INET6:0;
+    if(family&&inet_ntop(family,addr,normalized,sizeof normalized)){put(state,"exit_ip",normalized);put(state,"exit_ip_source","direct_https");}
+   }catch(const RateLimited &){throw;}catch(const exception &){if(cancelled())throw;}
+  }
+  for(int n=0;n<4;++n){
+   ++attempted;
+   try{samples.push_back(request(bust(libre_url("empty")),false,0,false,1200).ms);}
+   catch(const RateLimited &){++failed;throw;}
+   catch(const exception &){++failed;if(cancelled())throw;if(samples.empty()&&failed>=2)break;}
+  }
+ }catch(const exception &e){if(!cancelled())cerr<<stamp()<<" [direct/metadata] "<<e.what()<<'\n';}
+ backend=saved_backend;base=saved_base;
+ if(cancelled())throw runtime_error("Cancelled");
+ if(samples.size()>=2){
+  num(state,"http_aux_ping_ms",median(samples));num(state,"jitter_ms",jitter(samples));put(state,"jitter_type","http_aux");
+  if(numeric(state,"ping_ms")<0){num(state,"ping_ms",median(samples));put(state,"latency_type","http_aux");}
+ }
+ if(attempted){num(state,"failed_probes",failed);num(state,"probe_count",attempted);}
+ publish();
+}
 static string run_iperf(){
  download_started=false;mode="direct";
  if(state)json_object_put(state);
@@ -221,7 +259,8 @@ static string run_iperf(){
  }
  iperf_phase(host,port,false,streaming,relay.get());
  iperf_phase(host,port,true,streaming,relay.get());
+ relay.reset();
+ iperf_metadata();
  put(state,"stage","done");put(state,"status","done");publish();
- // The remote server may optionally report the observed client IP. No HTTP RTT is fabricated.
- return "";
+ return json_string(state,"exit_ip");
 }

@@ -6,6 +6,8 @@ import os
 import pathlib
 import socket
 import socketserver
+import ssl
+import http.server
 import shutil
 import shlex
 import subprocess
@@ -36,10 +38,10 @@ except OSError as e:
 emit('start',{})
 emit('interval',{'sum':{'bytes':5000000,'bits_per_second':40000000}})
 if os.getenv('FAKE_WAIT')=='1': time.sleep(15)
-emit('server_output_json',{'start':{'connected':[{'remote_host':'198.51.100.10'}]}})
+if not os.getenv('FAKE_NO_META'): emit('server_output_json',{'start':{'connected':[{'remote_host':'198.51.100.10'}]}})
 emit('end',{'sum_received':{'bytes':50000000 if direction=='download' else 25000000,'seconds':2.0},
             'sum_sent':{'retransmits':3},
-            'streams':[{'sender':{'mean_rtt':7000}},{'sender':{'mean_rtt':9000}}]})
+            'streams':[] if os.getenv('FAKE_NO_META') else [{'sender':{'mean_rtt':7000}},{'sender':{'mean_rtt':9000}}]})
 '''
 
 class Socks(socketserver.BaseRequestHandler):
@@ -57,6 +59,18 @@ class Socks(socketserver.BaseRequestHandler):
             read(n);self.request.sendall(b'\x05\x00')
             version,cmd,_,kind=read(4);assert version==5 and cmd==1 and kind==3
             host=read(read(1)[0]).decode();port=int.from_bytes(read(2),'big')
+            if host=='speedtest.59telecom.ru':
+                with socket.create_connection(('127.0.0.1',self.server.metadata_port)) as peer:
+                    self.request.sendall(b'\x05\x00\x00\x01'+b'\x00'*6)
+                    import select
+                    while True:
+                        ready,_,_=select.select([self.request,peer],[],[],3)
+                        if not ready:return
+                        for src in ready:
+                            data=src.recv(65536)
+                            if not data:return
+                            (peer if src is self.request else self.request).sendall(data)
+                return
             self.server.targets.append((host,port))
             if self.server.reject_mts and host=='spbst.st.mtsws.net':
                 self.request.sendall(b'\x05\x05\x00\x01'+b'\x00'*6);return
@@ -72,16 +86,29 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads=True
     allow_reuse_address=True
 
+class Meta(http.server.BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    def log_message(self,*args):pass
+    def do_GET(self):
+        body=b'{"processedString":"198.51.100.10 - Test"}' if 'getIP' in self.path else b''
+        self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+
 with tempfile.TemporaryDirectory() as tmp:
     d=pathlib.Path(tmp);runtime=d/'run';runtime.mkdir()
     fake=d/'iperf3';fake.write_text('#!'+sys.executable+'\n'+FAKE);fake.chmod(0o755)
     real_socat=shutil.which('socat');assert real_socat
     wrapper=d/'socat'
     wrapper.write_text('#!/bin/sh\n[ "$1" = --experimental ] || exit 98\nexec '+shlex.quote(real_socat)+' "$@"\n');wrapper.chmod(0o755)
+    cert=d/'cert.pem';key=d/'key.pem'
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=speedtest.59telecom.ru','-addext','subjectAltName=DNS:speedtest.59telecom.ru','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    meta=http.server.ThreadingHTTPServer(('127.0.0.1',0),Meta);meta.daemon_threads=True
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key);meta.socket=ctx.wrap_socket(meta.socket,server_side=True)
+    threading.Thread(target=meta.serve_forever,daemon=True).start()
     with Server(('127.0.0.1',0),Socks) as relay:
+        relay.metadata_port=meta.server_port
         relay.targets=[];relay.directions=[];relay.reject_upload=False;relay.reject_mts=False
         threading.Thread(target=relay.serve_forever,daemon=True).start()
-        env={**os.environ,'PATH':str(d)+os.pathsep+os.environ['PATH'],'SPEEDTEST_DIRECT_PORT':str(relay.server_address[1])}
+        env={**os.environ,'SSL_CERT_FILE':str(cert),'PATH':str(d)+os.pathsep+os.environ['PATH'],'SPEEDTEST_DIRECT_PORT':str(relay.server_address[1])}
         cmd=[BIN,'direct','iperf3',MTS,'17890',str(runtime),str(d/'history.json')]
         auto=[BIN,'direct','auto-direct','https://speedtest.59telecom.ru/backend','17890',str(runtime),str(d/'history.json')]
         def state(): return json.loads((runtime/'status.json').read_text())
@@ -90,10 +117,14 @@ with tempfile.TemporaryDirectory() as tmp:
         s=state();assert s['backend']=='iperf3' and s['server']==MTS and s['route_transport']=='direct_socks_tcp',s
         assert s['download_mbit']==200 and s['upload_mbit']==100,s
         assert s['exit_ip']=='198.51.100.10' and s['exit_ip_source']=='iperf_server',s
-        assert s['ping_ms']==8 and s['latency_type']=='tcp_loaded' and s['download_retransmits']==3 and 'jitter_ms' not in s,s
+        assert s['ping_ms']==8 and s['latency_type']=='tcp_loaded' and s['download_retransmits']==3 and s['jitter_type']=='http_aux' and s['probe_count']==4,s
         assert relay.targets==[('spbst.st.mtsws.net',3333)]*2,relay.targets
         assert relay.directions==['download','upload'],relay.directions
         assert json.loads((d/'history.json').read_text())[-1]['server']==MTS
+        env['FAKE_NO_META']='1';relay.targets.clear();relay.directions.clear()
+        assert run()==0,state()
+        s=state();assert s['exit_ip_source']=='direct_https' and s['latency_type']=='http_aux' and s['ping_ms']>=0 and s['jitter_ms']>=0,s
+        del env['FAKE_NO_META']
         relay.reject_upload=True;relay.directions.clear()
         assert run()!=0 and state()['download_mbit']==200,state()
         assert relay.directions==['download','upload'],relay.directions
@@ -121,4 +152,5 @@ with tempfile.TemporaryDirectory() as tmp:
             if proc.poll() is None: proc.kill();proc.wait()
         (runtime/'cancel').unlink()
         relay.shutdown()
+    meta.shutdown();meta.server_close()
 print('PASS: iPerf3 receiver results, real SOCKS TCP relay, terminal upload failure, automatic fallback and last-success, live progress and cancellation')

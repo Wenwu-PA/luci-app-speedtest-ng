@@ -18,7 +18,7 @@ const fmt = (n, unit) => typeof n === 'number' && isFinite(n) ? n.toFixed(2) + '
 const el = (tag, attrs, children) => E(tag, attrs || {}, children == null ? [] : children);
 const button = (label, fn, primary) => el('button', {'class': 'cbi-button '+(primary?'cbi-button-action':'cbi-button-neutral'), 'type':'button','click':fn}, label);
 const text = (n,v) => { n.textContent = v; };
-const stageNames = { route:tr('Preparing','Подготовка'), latency:tr('Latency test','Тест задержки'), download:tr('Download test','Тест загрузки'), upload:tr('Upload test','Тест отдачи'), done:tr('Complete','Готово') };
+const stageNames = { route:tr('Preparing','Подготовка'), latency:tr('Latency test','Тест задержки'), download:tr('Download test','Тест загрузки'), upload:tr('Upload test','Тест отдачи'), metadata:tr('Network details','Сетевые данные'), done:tr('Complete','Готово') };
 
 // Vector: rectangular six-row ASCII beam. No canvas, fonts or external assets.
 function vector(speed, max, row) {
@@ -72,10 +72,11 @@ return view.extend({
         const table=el('div',{'class':'table'});
         function historyView(){
             const header=el('div',{'class':'tr table-titles'},[tr('Time','Время'),tr('Mode','Режим'),tr('Down','Загрузка'),tr('Up','Отдача'),tr('Latency','Задержка'),tr('Exit IP','Внешний IP'),tr('Server','Сервер')].map(x=>el('div',{'class':'th'},x)));
-            const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms')+(r.latency_type==='tcp_loaded'&&typeof r.ping_ms==='number'?' · TCP':''),r.exit_ip||'—',r.server?(r.backend==='iperf3'?'iPerf3 · ':'')+r.server.replace(/^[a-z0-9]+:\/\//,'').replace(/\/backend\/?$/,''):'—'].map(x=>el('div',{'class':'td'},x))));
+            const items=lastHistory.slice().reverse().slice(0,currentTab==='test'?5:50).map(r=>el('div',{'class':'tr'},[r.timestamp||'—',(r.mode||'').toUpperCase()+(r.status==='error'?' · '+tr('Failed','Ошибка'):r.warning?' · !':''),fmt(r.download_mbit,'Mbit/s'),fmt(r.upload_mbit,'Mbit/s'),fmt(r.ping_ms,'ms')+(typeof r.ping_ms==='number'?(r.latency_type==='tcp_loaded'?' · TCP':r.latency_type==='http_aux'?' · HTTP*':''):''),r.exit_ip||'—',r.server?(r.backend==='iperf3'?'iPerf3 · ':'')+r.server.replace(/^[a-z0-9]+:\/\//,'').replace(/\/backend\/?$/,''):'—'].map(x=>el('div',{'class':'td'},x))));
             table.replaceChildren(header,...items);
         }
         function syncButtons(){const locked=busy||pending||unknown;modes.forEach((b,i)=>{b.disabled=locked;b.className='cbi-button '+(['direct','vpn'][i]===selected?'cbi-button-action':'cbi-button-neutral');});start.disabled=locked||retryAfter>0;stop.disabled=pending||(!busy&&!unknown);}
+        let liveMetric=null;
         let frame=0, displayed=0, target=-1, gaugeMax=500, lastFrame=0, resetTimer=0, resetGeneration=0;
         const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
         function drawGauge(v){
@@ -89,6 +90,7 @@ return view.extend({
                 if(cells[y][3].style.opacity!==opacity)cells[y][3].style.opacity=opacity;
             }
             const value=v.toFixed(2);if(speed.textContent!==value)text(speed,value);
+            if(busy&&liveMetric){const formatted=fmt(v,'Mbit/s');if(liveMetric.n.textContent!==formatted)text(liveMetric.n,formatted);}
         }
         function animateGauge(v,max,duration=320){if(v===target&&max===gaugeMax)return; if(frame)cancelAnimationFrame(frame);frame=0;target=v;gaugeMax=max;ticks.forEach((n,i)=>text(n,String(Math.round(max*i/5))));if(reduced.matches||document.hidden||!arc.isConnected){drawGauge(v);return;}const from=displayed,t0=performance.now();lastFrame=0;function tick(now){frame=0;if(!arc.isConnected)return;const p=Math.min(1,(now-t0)/duration);if(p===1||now-lastFrame>=15){drawGauge(from+(v-from)*(1-Math.pow(1-p,2)));lastFrame=now;}if(p<1)frame=requestAnimationFrame(tick);}frame=requestAnimationFrame(tick);}
         function cancelReset(){clearTimeout(resetTimer);resetTimer=0;resetGeneration++;}
@@ -98,13 +100,14 @@ return view.extend({
             const max=Math.max(500,Math.ceil(peak/250)*250,busy?gaugeMax:500);
             if(busy){
                 cancelReset();
-                animateGauge(v,max);
+                animateGauge(v,max,900);
             }else if(wasBusy){
                 cancelReset();
                 const generation=resetGeneration;
                 // Keep the final measured upload visible briefly, then return to idle.
                 // Subsequent idle polls must not replay the final result or restart the timer.
                 if(r.status==='done'){
+                    target=-1; // Do not retain a slower live interpolation on completion.
                     animateGauge(Math.max(0,Number(r.upload_mbit)||v),max);
                     resetTimer=setTimeout(()=>{
                         resetTimer=0;
@@ -124,19 +127,20 @@ return view.extend({
         function show(s){
             const wasBusy=busy;busy=!!s.busy;const r=s.state||{};
             updateCooldown(s);
+            liveMetric=busy&&r.status==='running'?metrics.find(x=>x.k===r.stage+'_mbit')||null:null;
             updateGauge(r,wasBusy);
             text(stage,(r.mode?r.mode.toUpperCase()+' · ':'')+(r.status==='error'?tr('Failed','Ошибка'):r.status==='cancelled'?tr('Cancelled','Отменено'):(stageNames[r.stage]||tr('Ready','Готов'))));
-            text(route,[r.backend==='iperf3'?'iPerf3':null,r.server,r.location,r.exit_ip,r.backend==='iperf3'&&!r.exit_ip?tr('Server did not report public IP','Сервер не сообщил внешний IP'):null].filter(Boolean).join(' · ')||'—');
+            text(route,[r.backend==='iperf3'?'iPerf3':null,r.server,r.location,r.exit_ip,r.backend==='iperf3'&&!r.exit_ip?tr('Public IP unavailable','Внешний IP недоступен'):null,r.metadata_server?tr('Network details: ','Сетевые данные: ')+r.metadata_server.replace(/^https:\/\//,''):null].filter(Boolean).join(' · ')||'—');
             const tcp=r.backend==='iperf3';
             metrics.forEach(x=>{
                 let label=x.defaultLabel,value;
-                if(tcp&&x.k==='ping_ms')label=tr('TCP RTT (under load)','TCP RTT (под нагрузкой)');
-                if(tcp&&x.k==='jitter_ms')label=tr('UDP jitter (not measured)','UDP-джиттер (не измеряется)');
+                if(tcp&&x.k==='ping_ms')label=r.latency_type==='http_aux'?tr('HTTP latency (auxiliary)','HTTP-задержка (доп. сервер)'):tr('TCP RTT (under load)','TCP RTT (под нагрузкой)');
+                if(tcp&&x.k==='jitter_ms')label=r.jitter_type==='http_aux'?tr('HTTP jitter (auxiliary)','HTTP-джиттер (доп. сервер)'):tr('Jitter (unavailable)','Джиттер (недоступен)');
                 if(tcp&&x.k==='failed_probes'){label=tr('TCP retransmissions (download)','TCP-повторы (загрузка)');value=typeof r.download_retransmits==='number'?String(r.download_retransmits):'—';}
                 else if(x.k==='failed_probes')value=typeof r.failed_probes==='number'?r.failed_probes+' / '+r.probe_count:'—';
                 else {
-                    const live=tcp&&busy&&r.status==='running'&&((r.stage==='download'&&x.k==='download_mbit')||(r.stage==='upload'&&x.k==='upload_mbit'));
-                    value=fmt(live?r.live_mbit:r[x.k],x.unit);
+                    const live=busy&&r.status==='running'&&((r.stage==='download'&&x.k==='download_mbit')||(r.stage==='upload'&&x.k==='upload_mbit'));
+                    value=fmt(live?displayed:r[x.k],x.unit);
                 }
                 text(x.label,label);text(x.n,value);
             });

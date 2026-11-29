@@ -107,7 +107,7 @@ struct Transfer {Clock::time_point start=Clock::now(); bool capture=false, measu
 static size_t write_cb(char *p,size_t s,size_t n,void *u){auto *t=static_cast<Transfer*>(u);size_t z=s*n;t->received+=z;if(t->measure&&!t->upload&&t->received>=65536)download_started=true;if(t->received>64ULL*1024*1024)return 0;if(t->capture){if(t->body.size()+z>65536)return 0;t->body.append(p,z);}return z;}
 static size_t read_cb(char *p,size_t s,size_t n,void *u){auto *t=static_cast<Transfer*>(u);size_t z=static_cast<size_t>(min<curl_off_t>(s*n,t->remaining));memset(p,'x',z);t->remaining-=z;return z;}
 static int progress(void *u,curl_off_t,curl_off_t down,curl_off_t,curl_off_t up){auto *t=static_cast<Transfer*>(u);if(cancelled())return 1;if(t->measure&&elapsed(last)>=0.15){double sec=elapsed(phase_start);num(state,"live_mbit",sec>0?double(phase_bytes+(t->upload?up:down))*8/sec/1e6:0);try{publish();}catch(...){return 1;}last=Clock::now();}return 0;}
-struct Response {string body; double ms=0, mbit=0; curl_off_t bytes=0;};
+struct Response {string body; double ms=0, mbit=0; curl_off_t bytes=0; bool window_end=false;};
 static string curl_error(CURLcode rc,const char *detail){return string(curl_easy_strerror(rc))+" (curl "+to_string(static_cast<int>(rc))+")"+(detail[0]?string(": ")+detail:"");}
 static void configure_request(CURL *h,Transfer &t,const string &url,curl_off_t upload,bool measure,char *detail){
  curl_easy_reset(h);
@@ -116,13 +116,26 @@ static void configure_request(CURL *h,Transfer &t,const string &url,curl_off_t u
  if(mode=="vpn"||!direct_proxy.empty()){curl_easy_setopt(h,CURLOPT_PROXY,(mode=="vpn"?proxy:direct_proxy).c_str());curl_easy_setopt(h,CURLOPT_PROXYTYPE,CURLPROXY_SOCKS5_HOSTNAME);curl_easy_setopt(h,CURLOPT_NOPROXY,"");if(mode=="vpn"&&!auth.empty())curl_easy_setopt(h,CURLOPT_PROXYUSERPWD,auth.c_str());}else{curl_easy_setopt(h,CURLOPT_PROXY,"");curl_easy_setopt(h,CURLOPT_NOPROXY,"*");}
  if(upload){curl_easy_setopt(h,CURLOPT_POST,1L);curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE_LARGE,upload);curl_easy_setopt(h,CURLOPT_READFUNCTION,read_cb);curl_easy_setopt(h,CURLOPT_READDATA,&t);}
 }
-static Response request(const string &url,bool capture=false,curl_off_t upload=0,bool measure=false){
+static Response request(const string &url,bool capture=false,curl_off_t upload=0,bool measure=false,long timeout_ms=0){
  if(cancelled())throw runtime_error("Cancelled");
  check_cooldown();
  if(!connection)throw runtime_error("curl init failed");
  Transfer t;t.capture=capture;t.measure=measure;t.upload=upload>0;t.remaining=upload;
  auto h=connection;char detail[CURL_ERROR_SIZE]={};configure_request(h,t,url,upload,measure,detail);
- t.start=Clock::now();last=t.start; CURLcode rc=curl_easy_perform(h);long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);check_rate_limit(h,code);if(rc!=CURLE_OK)throw runtime_error(cancelled()?"Cancelled":string(stage)+": "+curl_error(rc,detail));if(code<200||code>=300)throw runtime_error("HTTP "+to_string(code));double seconds=0,ttfb=0;curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&seconds);curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&ttfb);curl_off_t bytes=0;curl_easy_getinfo(h,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);if(upload&&bytes!=upload)throw runtime_error("Incomplete upload");Response r;r.body=move(t.body);r.ms=ttfb*1000;r.bytes=bytes;r.mbit=seconds>0?double(bytes)*8/seconds/1e6:0;return r;
+ const bool timed=measure&&!upload&&mode=="vpn";
+ if(timed)timeout_ms=max(1L,static_cast<long>(ceil((measurement_seconds-elapsed(phase_start))*1000)));
+ if(timeout_ms>0){curl_easy_setopt(h,CURLOPT_TIMEOUT_MS,timeout_ms);curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT_MS,min(3000L,timeout_ms));}
+ t.start=Clock::now();last=t.start;
+ CURLcode rc=curl_easy_perform(h);long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);check_rate_limit(h,code);
+ if(cancelled())throw runtime_error("Cancelled");
+ double seconds=0,ttfb=0;curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&seconds);curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&ttfb);
+ curl_off_t bytes=0;curl_easy_getinfo(h,upload?CURLINFO_SIZE_UPLOAD_T:CURLINFO_SIZE_DOWNLOAD_T,&bytes);
+ const bool good_http=code>=200&&code<300;
+ const bool window_end=timed&&rc==CURLE_OPERATION_TIMEDOUT&&elapsed(phase_start)>=measurement_seconds-0.02&&((good_http&&(bytes>0||phase_bytes>0))||(code==0&&bytes==0&&phase_bytes>0));
+ if(rc!=CURLE_OK&&!window_end)throw runtime_error(string(stage)+": "+curl_error(rc,detail));
+ if(!window_end&&!good_http)throw runtime_error("HTTP "+to_string(code));
+ if(upload&&bytes!=upload)throw runtime_error("Incomplete upload");
+ Response r;r.body=move(t.body);r.ms=ttfb*1000;r.bytes=bytes;r.window_end=window_end;r.mbit=seconds>0?double(bytes)*8/seconds/1e6:0;return r;
 }
 static string bust(const string &u){return u+(u.find('?')==string::npos?"?":"&")+"r="+to_string(Clock::now().time_since_epoch().count());}
 static string value_line(const string &s,const string &key){size_t p=0;while(p<s.size()){auto e=s.find('\n',p);if(e==string::npos)e=s.size();if(s.compare(p,key.size(),key)==0)return s.substr(p+key.size(),e-p-key.size());p=e+1;}return "";}
@@ -144,11 +157,12 @@ static void measure_phase(const string &name,const string &url,curl_off_t upload
  num(state,"target_seconds",measurement_seconds);
  for(int i=0;i<max_chunks;i++){
   auto r=request(bust(url),false,upload,true);
-  if(!upload&&(r.bytes<1000000||(backend=="cloudflare"&&r.bytes!=50000000)))throw runtime_error("Incomplete download");
+  if(!upload&&!r.window_end&&(r.bytes<1000000||(backend=="cloudflare"&&r.bytes!=50000000)))throw runtime_error("Incomplete download");
   phase_bytes+=r.bytes;
   const double secs=elapsed(phase_start);
   const double rate=double(phase_bytes)*8/max(secs,0.000001)/1e6;
   num(state,"live_mbit",rate);publish();
+  if(r.window_end){num(state,"download_window_limited",1);break;}
   if(secs>=measurement_seconds)break;
  }
  const double seconds=elapsed(phase_start);
@@ -280,7 +294,7 @@ static string run(const string &m){if(backend=="iperf3")return run_iperf();downl
 // Fixed queues; no ranking or selection requests.
 using TestEndpoint=pair<string,string>;
 static const vector<TestEndpoint> direct_servers={{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
-static const vector<TestEndpoint> vpn_servers={{"librespeed","https://www.librespeed.fi/backend"},{"librespeed","https://speed.fs-it.systems/backend"},{"librespeed","https://ams.speedtest.clouvider.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://lon.speedtest.clouvider.net/backend"},{"librespeed","https://st-be-rm2.infra.garr.it"},{"librespeed","https://speedtest1.sox.rs/librespeed/backend"},{"librespeed","https://speed1.e-caps.net/backend"},{"librespeed","https://argalasti.skoultsos.eu/backend"},{"librespeed","https://nyc.speedtest.clouvider.net/backend"},{"librespeed","https://librespeed-dtw.rackgenius.com/backend"},{"librespeed","https://mispeed.rackgenius.com/backend"},{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
+static const vector<TestEndpoint> vpn_servers={{"cloudflare","https://speed.cloudflare.com"},{"librespeed","https://www.librespeed.fi/backend"},{"librespeed","https://speed.fs-it.systems/backend"},{"librespeed","https://ams.speedtest.clouvider.net/backend"},{"librespeed","https://speedtest.cesnet.cz/backend"},{"librespeed","https://amsspeed.sharktech.net/backend"},{"librespeed","https://librespeed.turris.cz/backend"},{"librespeed","https://fra.speedtest.clouvider.net/backend"},{"librespeed","https://lon.speedtest.clouvider.net/backend"},{"librespeed","https://st-be-rm2.infra.garr.it"},{"librespeed","https://speedtest1.sox.rs/librespeed/backend"},{"librespeed","https://speed1.e-caps.net/backend"},{"librespeed","https://argalasti.skoultsos.eu/backend"},{"librespeed","https://nyc.speedtest.clouvider.net/backend"},{"librespeed","https://librespeed-dtw.rackgenius.com/backend"},{"librespeed","https://mispeed.rackgenius.com/backend"},{"librespeed","https://speedtest.59telecom.ru/backend"},{"librespeed","https://st-mc.prits.ru/backend"},{"librespeed","https://speedtest.galsnet.ru/backend"},{"librespeed","https://test.ppcom.ru/backend"},{"librespeed","https://speedtest.intercon.ru/backend"},{"librespeed","https://spd-rudp.hostkey.ru"}};
 static bool retryable_endpoint_failure(const exception &e){
  if(cancelled())return false;
  if(dynamic_cast<const IperfError*>(&e))return true;
@@ -291,13 +305,14 @@ static bool retryable_endpoint_failure(const exception &e){
         msg=="Exit IP unavailable; route not confirmed"||msg=="Latency: too few successful HTTPS probes"||
         msg=="No completed uploads";
 }
+static string preference_path(const string &selected){return dir+"/last-success-"+selected+(selected=="vpn"?"-v2":"");}
 static vector<TestEndpoint> automatic_queue(const string &selected,bool with_iperf){
  vector<TestEndpoint> catalog;
  if(with_iperf)for(const auto &url:iperf_servers)catalog.emplace_back("iperf3",url);
  const auto &https=selected=="vpn"?vpn_servers:direct_servers;
  catalog.insert(catalog.end(),https.begin(),https.end());
  // Remember only complete tests, for ten minutes. No active ranking/probes.
- ifstream cached(dir+"/last-success-"+selected);long long when=0;string eng,url;
+ ifstream cached(preference_path(selected));long long when=0;string eng,url;
  if(cached>>when>>eng>>url){
   const auto now=static_cast<long long>(time(nullptr));
   auto it=find(catalog.begin(),catalog.end(),TestEndpoint{eng,url});
@@ -306,7 +321,7 @@ static vector<TestEndpoint> automatic_queue(const string &selected,bool with_ipe
  return catalog;
 }
 static void remember_endpoint(const string &selected){
- const string path=dir+"/last-success-"+selected,tmp=path+".new";
+ const string path=preference_path(selected),tmp=path+".new";
  ofstream f(tmp);f<<static_cast<long long>(time(nullptr))<<" "<<backend<<" "<<base<<"\n";f.close();
  if(!f||rename(tmp.c_str(),path.c_str())!=0)unlink(tmp.c_str());
 }
@@ -345,11 +360,11 @@ int main(int argc,char **argv){bool detach=argc>1&&string(argv[1])=="--detach";i
    record();publish();
   }else{
    for(;;){
-    try{run(selected);if(automatic_selection)remember_endpoint(selected);break;}
+    try{run(selected);if(automatic_selection){json_object *v=nullptr;if(selected!="vpn"||(json_object_object_get_ex(state,"download_mbit",&v)&&json_object_get_double(v)>=5.0))remember_endpoint(selected);else unlink(preference_path(selected).c_str());}break;}
     catch(const exception &e){
      // Once meaningful download data has arrived, never silently start a second test.
      // A failed upload leaves the completed download visible; the next click may select a new server.
-     if(automatic_selection)unlink((dir+"/last-success-"+selected).c_str());
+     if(automatic_selection)unlink(preference_path(selected).c_str());
      if(!automatic_selection||download_started||stage=="upload"||!retryable_endpoint_failure(e))throw;
      const string failed_base=base;
      if(!choose_auto_server(next,catalog))throw;

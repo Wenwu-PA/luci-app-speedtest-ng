@@ -30,6 +30,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
                 while rem:
                     n=min(rem,len(buf)); self.wfile.write(buf[:n]); rem-=n
                     if self.server.slow: time.sleep(.005)
+                    if getattr(self.server,'slow_vpn',False): time.sleep(.05)
             except (BrokenPipeError, ConnectionResetError, ssl.SSLError): pass
             finally:
                 with self.server.upload_lock: self.server.active_downloads-=1
@@ -116,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('compare')==0, state()
     records=json.loads(history.read_text()); assert len(records)==2
     assert [r['exit_ip'] for r in records]==['198.51.100.10','203.0.113.20']
-    assert all(50000000<=r['download_bytes']<=800000000 and r['download_bytes']%50000000==0 and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
+    assert all(50000000<=r['download_bytes']<=800000000 and (r['download_bytes']%50000000==0 or r.get('download_window_limited')==1) and 16000000<=r['upload_bytes']<=640000000 and r['upload_bytes']%16000000==0 and r['download_mbit']>0 and r['upload_mbit']>0 for r in records)
     assert all(r['target_seconds']==10 and r['download_seconds']>0 and r['upload_seconds']>0 for r in records)
     assert [r['download_streams'] for r in records]==[4,1],records
     assert [r['upload_streams'] for r in records]==[4,4],records
@@ -212,11 +213,15 @@ with tempfile.TemporaryDirectory() as tmp:
     auto_socks.targets['www.librespeed.fi']=vpn.server_port
     auto_socks.targets['speed.fs-it.systems']=vpn.server_port
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
+    assert state()['server']=='https://speed.cloudflare.com',state()
+    (runtime/'cooldown-cloudflare').write_text(str(int(time.time())+180))
+    assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://www.librespeed.fi/backend',state()
     (runtime/'cooldown-helsinki').write_text(str(int(time.time())+180))
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://speed.fs-it.systems/backend',state()
     (runtime/'cooldown-helsinki').unlink()
+    (runtime/'cooldown-cloudflare').unlink()
     assert run('vpn','auto',port=auto_socks.server_address[1])==0,state()
     assert state()['server']=='https://speed.fs-it.systems/backend',state()
     print('PASS: Russian DIRECT priority; VPN Helsinki priority and Frankfurt fallback; last successful server; HTTP failure and 429 failover')
@@ -226,6 +231,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (runtime/'cooldown-59telecom').unlink()
     direct.rate_limit=False
     auto_socks.shutdown();auto_socks.server_close()
+    vpn.slow_vpn=True
+    before=vpn.download_requests
+    assert run('vpn','librespeed')==0,state()
+    limited=state();assert limited['download_window_limited']==1 and 0<limited['download_bytes']<50000000 and 9.8<=limited['download_seconds']<=11.5 and limited['upload_mbit']>0,limited
+    assert vpn.download_requests==before+1
+    assert abs(limited['download_mbit']-limited['download_bytes']*8/limited['download_seconds']/1e6)<1e-6
+    vpn.slow_vpn=False
+    print('PASS: timed VPN download counts actual partial HTTP bytes and proceeds to upload')
     direct.slow=True
     p=subprocess.Popen(command('direct'),env=env)
     try:
